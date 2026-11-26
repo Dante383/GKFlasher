@@ -506,7 +506,10 @@ class Ui(QtWidgets.QMainWindow):
 				self.bus.transport.channel.set_baudrate(desired_baudrate.baudrate)
 				self.bus.execute(desired_baudrate.session_command(DiagnosticSession.FLASH_REPROGRAMMING))
 
-		if not automatic_baudrate:
+		if automatic_baudrate:
+			# Use the ECU's shorter timing for startup identification as well.
+			negotiate_timing(self.bus)
+		else:
 			log_callback.emit('[*] Set timing parameters to maximum')
 			if not negotiate_timing(self.bus):
 				log_callback.emit('[!] Not supported on this ECU!')

@@ -69,8 +69,8 @@ def request_security_seed (bus: kwp2000.Kwp2000Protocol, access_level: int = 1, 
 				waiting = True
 			time.sleep(0.5)
 
-def enable_security_access (bus: kwp2000.Kwp2000Protocol):
-	seed = request_security_seed(bus)
+def enable_security_access (bus: kwp2000.Kwp2000Protocol, timeout: float = 30.0):
+	seed = request_security_seed(bus, timeout=timeout)
 
 	if (sum(seed) == 0):
 		logging.info('ECU returned seed=0. Either it\'s unlocked, or previous diagnostics session was still active')
@@ -413,13 +413,31 @@ def calibration_identification(read, size: int, layout: ECU | None = None) -> st
 
 
 def identify_ecu (bus: kwp2000.Kwp2000Protocol) -> ECU:
-	for ecu_identifier in ECU_IDENTIFICATION_TABLE:
-		try:
-			result = bus.execute(kwp2000.commands.ReadMemoryByAddress(offset=ecu_identifier['offset'], size=len(ecu_identifier['expected'][0])), retries=2).get_data()
-		except kwp2000.Kwp2000NegativeResponseException:
-			continue
+	# Several layouts share an identification address. Read its longest signature
+	# once, then retain the table's matching order and compare each prefix.
+	sizes = {}
+	for identifier in ECU_IDENTIFICATION_TABLE:
+		offset = identifier['offset']
+		sizes[offset] = max(sizes.get(offset, 0), *(len(value) for value in identifier['expected']))
+	reads = {}
+	def read_identifier(offset, size):
+		key = (offset, size)
+		if key not in reads:
+			try:
+				data = bus.execute(kwp2000.commands.ReadMemoryByAddress(
+					offset=offset, size=size), retries=2).get_data()
+				reads[key] = data if len(data) == size else b''
+			except kwp2000.Kwp2000NegativeResponseException:
+				reads[key] = b''
+		return reads[key]
 
-		if result in ecu_identifier['expected']:
+	for ecu_identifier in ECU_IDENTIFICATION_TABLE:
+		offset = ecu_identifier['offset']
+		result = read_identifier(offset, sizes[offset])
+		if not result:
+			# Preserve ECUs that permit a short field but deny a wider read.
+			result = read_identifier(offset, len(ecu_identifier['expected'][0]))
+		if any(result[:len(expected)] == expected for expected in ecu_identifier['expected']):
 			ecu = ECU(**ecu_identifier['ecu'])
 			ecu.set_bus(bus)
 			return ecu

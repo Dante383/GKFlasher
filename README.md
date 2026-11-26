@@ -98,53 +98,22 @@ This behaviour is followed by default by GKFlasher's --read command.
 
 `-b --baudrate {baudrate}`
 
-`--desired-baudrate {baudrate identifier}` - See ecu_definitions.py for presets.
-When omitted, normal K-Line diagnostics identify the ECU at 10400 baud and
-automatically discover the fastest validated candidate (up to 750000 baud).
-Discovery compares repeated calibration reads; it uses no firmware-version lookup
-or firmware patches. Explicit selectors bypass discovery; use `0x01` to stay at
-10400 baud. The GUI's default `Desired Baudrate (automatic)` uses the same path
-and displays the selected rate. CAN remains fixed at its configured bitrate;
-MTOS/RSW automatically qualify their RAM-loader link independently of KWP.
-BSL has its own Automatic selection. Explicit numeric selections bypass discovery.
-
-Discovery keeps default diagnostic timing during probes, restores 10400 baud
-after a failed handoff, and stops if recovery fails. An unresponsive handoff can
-require six seconds of silence. If calibration reads are denied, discovery keeps
-10400 baud. A short read qualification cannot guarantee every firmware's write
-reliability; an explicit lower selector remains available for such firmware.
-
-Selector `0x06` sends a custom baudrate supplied by `--session-baudrate`.
-
-`--session-baudrate {baudrate}` - Override the physical K-Line speed after selecting a
-session with `--desired-baudrate`. The selector sent to the ECU is unchanged.
-With selector `0x06`, this value is also sent to the ECU as three big-endian bytes.
-
-`--kline-p4-min {milliseconds}` - Set the gap between request bytes (0 inclusive to 18 ms exclusive).
-Positive values enable echo-paced serial transmission with an 18 ms byte-gap guard,
-leaving margin below the tested ECU's 22 ms receive deadline. Startup uses contiguous
-frames before enabling pacing at the selected session speed. In this mode, lost KWP
-memory-read responses get up to three attempts with a bounded response wait
-that includes the reply wire time at the selected baudrate, instead of the
-normal long timeout. Writes and programming commands are never
-automatically replayed after a response timeout. These are per-connection I/O settings;
-the installed FTDI driver and its persistent settings are not changed.
-On serial adapters, a nonzero value waits for each byte's echo before the next gap
-and byte. This requires the companion gkbus serial echo-pacing change. Omit the option
-to keep the existing timing. These options apply to normal K-Line diagnostics, not BSL or MTOS.
-
-For an experimental calibration read with selector `0x05`, a 107143-baud interface,
-and echo pacing:
+`--desired-baudrate {baudrate identifier}` - Select a K-Line speed preset from
+`ecu_definitions.py`. Omit for automatic selection, or use `0x01` to stay at
+10400 baud. For example, select the 125000-baud preset with:
 
 ```powershell
-python gkflasher.py --protocol kline --interface COM69 --desired-baudrate 0x05 --session-baudrate 107143 --kline-p4-min 0.2 --read-calibration
+python gkflasher.py --protocol kline --interface COM69 --desired-baudrate 0x05 --read-calibration
 ```
 
-```powershell
-python gkflasher.py --protocol kline --interface COM69 --desired-baudrate 0x06 --session-baudrate 32609 --read-calibration
-```
+`--session-baudrate {baudrate}` - Override the physical session speed. Use with
+`--desired-baudrate 0x06` to request a custom rate from compatible firmware.
 
- Note: `0x06` is currently a CLI option; it is not a fixed-rate entry in the GUI dropdown.
+`--kline-p4-min {milliseconds}` - Override the gap between K-Line request bytes.
+Omit to use the default timing.
+
+See [OpenGK high-speed K-Line](docs/high-speed-kline.md) for automatic discovery,
+custom-rate examples and timing details.
 
 `-i --interface {interface}` - for example `/dev/ttyUSB0` or `COM3` (K-Line), `can0` (SocketCAN), `pcan:PCAN_USBBUS1` (python-can interface:channel) or `j2534:openport` (J2534 adapter, K-Line and CAN; `j2534` for the first installed one). If the interface isn't found, GKFlasher lists the available ones to choose from
 
@@ -185,10 +154,10 @@ See the BSL wiring instructions before connecting an adapter to the board.
 
 `--mtos` - Mini Test Operating System - upload and execute a small routine in ECU RAM. See [docs/mtos.md](docs/mtos.md). Use with `--mtos-key`, `--mtos-mode {hello,dump,payload,loader,probe,read,read-calibration,flash-calibration,fullflash}`, and `--mtos-payload {file}` for write/payload modes.
 
-K-Line MTOS starts at 10400 baud, then uses Desired Baudrate for RAM transfers
-(automatic discovery by default). Select 750000 in the GUI, or pass `--desired-baudrate 0x06`
-in the CLI. `0x05` selects 125000; `--session-baudrate` can override the MTOS
-transfer rate. These MTOS settings do not change the initial KWP baudrate.
+MTOS automatically selects its K-Line transfer speed. Use `--desired-baudrate`
+or the GUI's Desired Baudrate dropdown to override it; see
+[K-Line baudrate details](docs/high-speed-kline.md#ram-loaders).
+
 CAN MTOS uses the RSW CAN message objects at the selected CAN bitrate, with the
 same flash driver and verification as the K-Line kernel. Custom `payload` and
 `loader` files currently require K-Line.
@@ -211,10 +180,6 @@ write. Keep ECU power on and reuse the same interface and write mode; do not
 start a normal KWP session against the running kernel.
 Use the explicit baudrate in the previous job's recovery command. Without one,
 attach checks the 57600 entry rate retained by successful automatic BSL sessions.
-
-The GUI also offers **750000 baud** for normal K-Line diagnostics on compatible
-OpenGK firmware. It sends custom selector `0x06` with the requested rate. The
-default is automatic discovery; this option does not change the CAN bitrate.
 
 RSW flashing is available over CAN and K-Line on supported SIMK43 I4 layouts.
 For K-Line, supply the ECU's Siemens key with `--rsw-key`. The desired baudrate

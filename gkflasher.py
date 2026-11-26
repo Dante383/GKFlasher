@@ -446,7 +446,11 @@ def main(bus: kwp2000.Kwp2000Protocol, args):
 	if paced_timing is not None:
 		channel.default_timing = paced_timing
 		channel.set_timing(paced_timing)
-	if not automatic_baudrate:
+	if automatic_baudrate:
+		# Shorten startup security/identification traffic; session probes reset
+		# these timings, so discovery is followed by the normal negotiation below.
+		negotiate_timing(bus)
+	else:
 		print('[*] Set timing parameters to maximum')
 		if not negotiate_timing(bus):
 			print('[!] Not supported on this ECU!')
