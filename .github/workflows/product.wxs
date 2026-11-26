@@ -58,21 +58,31 @@
                             <File Id="ApplicationFile34" Source="flasher\lineswap.py" />
                             <File Id="ApplicationFile35" Source="flasher\memory.py" />
                             <File Id="ApplicationFile36" Source="flasher\smartra.py" />
-                            <File Id="ApplicationFile37" Source="flasher\mtos.py" />
-                            <File Id="ApplicationFile38" Source="flasher\rsw.py" />
-                            <File Id="ApplicationFile56" Source="flasher\mtos_asm.py" />
-                            <File Id="ApplicationFile57" Source="flasher\mtos_kernel.py" />
                             <File Id="ApplicationFile58" Source="flasher\kernel.py" />
                             <File Id="ApplicationFile59" Source="flasher\bsl.py" />
                             <File Id="BaudrateModule" Source="flasher\baudrate.py" />
                             <File Id="LoaderBaudrateModule" Source="flasher\loader_baudrate.py" />
                             <File Id="KwpCompressionModule" Source="flasher\kwp_compression.py" />
                             <File Id="LzssModule" Source="flasher\lzss.py" />
-                            <File Id="MtosCanModule" Source="flasher\mtos_can.py" />
                             <File Id="ProgressModule" Source="flasher\progress.py" />
-                            <File Id="RswKlineModule" Source="flasher\rsw_kline.py" />
                             <File Id="UtilsModule" Source="flasher\utils.py" />
                         </Component>
+                        <Directory Id="FLASHERMTOSDIR" Name="mtos">
+                            <Component Id="ApplicationFilesMtos" Guid="{652E355F-4E96-40FB-8B34-A9593CE42CEA}">
+                                <File Id="MtosInit" Source="flasher\mtos\__init__.py" />
+                                <File Id="ApplicationFile37" Source="flasher\mtos\handler.py" />
+                                <File Id="ApplicationFile56" Source="flasher\mtos\asm.py" />
+                                <File Id="ApplicationFile57" Source="flasher\mtos\kernel.py" />
+                                <File Id="MtosCanModule" Source="flasher\mtos\can.py" />
+                            </Component>
+                        </Directory>
+                        <Directory Id="FLASHERRSWDIR" Name="rsw">
+                            <Component Id="ApplicationFilesRsw" Guid="{652E355F-4E96-40FB-8B34-A9593CE42CEB}">
+                                <File Id="RswInit" Source="flasher\rsw\__init__.py" />
+                                <File Id="ApplicationFile38" Source="flasher\rsw\handler.py" />
+                                <File Id="RswKlineModule" Source="flasher\rsw\kline.py" />
+                            </Component>
+                        </Directory>
                     </Directory>
                     <Directory Id="ASSETSDIR" Name="assets">
                         <Component Id="ApplicationFilesC" Guid="{652E355F-4E96-40FB-8B34-A9593CE42CE7}">
@@ -114,11 +124,18 @@
                     <Directory Id="GKBUSDIR" Name="gkbus">
                         <Directory Id="GKBUSDEVICEDIR" Name="device">
                             <Directory Id="GKBUSJ2534DIR" Name="j2534">
-                                <Directory Id="GKBUSHELPERDIR" Name="helper">
-                                    <!-- loads 32 bit J2534 DLLs (Tactrix op20pt32.dll) for 64 bit gkflasher -->
-                                    <Component Id="ApplicationFilesI" Guid="{807EFD24-71E0-4759-BDB7-E94B0BD7C863}">
-                                        <File Id="ApplicationFile55" Source="dist\gui\gkbus\device\j2534\helper\gkbus_j2534_helper32.exe" />
+                                <Directory Id="GKBUSDRIVERSDIR" Name="drivers">
+                                    <!-- openport-j2534 (GPLv3) bundled by gkbus for Tactrix OpenPort 2.0; 64 bit build to match gkflasher -->
+                                    <Component Id="ApplicationFilesI" Guid="{FD3EDD47-5EA8-486C-A648-DFC4793F0393}">
+                                        <File Id="OpenportJ2534License" Source="dist\gui\gkbus\device\j2534\drivers\LICENSE" KeyPath="yes" />
+                                        <File Id="OpenportJ2534Notice" Source="dist\gui\gkbus\device\j2534\drivers\NOTICE" />
+                                        <File Id="OpenportJ2534Version" Source="dist\gui\gkbus\device\j2534\drivers\VERSION" />
                                     </Component>
+                                    <Directory Id="GKBUSDRIVERSWIN64DIR" Name="win64">
+                                        <Component Id="ApplicationFilesI64" Guid="{2459B2B1-5F52-451D-9649-805F572410C5}">
+                                            <File Id="OpenportJ2534Dll64" Source="dist\gui\gkbus\device\j2534\drivers\win64\openport-j2534-64.dll" KeyPath="yes" />
+                                        </Component>
+                                    </Directory>
                                 </Directory>
                             </Directory>
                         </Directory>
@@ -185,6 +202,8 @@
             <ComponentRef Id="ENVS" />
             <ComponentRef Id="ApplicationFilesA" />
             <ComponentRef Id="ApplicationFilesB" />
+            <ComponentRef Id="ApplicationFilesMtos" />
+            <ComponentRef Id="ApplicationFilesRsw" />
             <ComponentRef Id="ApplicationFilesC" />
             <ComponentRef Id="ApplicationFilesD" />
             <ComponentRef Id="ApplicationFilesE" />
@@ -192,6 +211,7 @@
             <ComponentRef Id="ApplicationFilesG" />
             <ComponentRef Id="ApplicationFilesH" />
             <ComponentRef Id="ApplicationFilesI" />
+            <ComponentRef Id="ApplicationFilesI64" />
             <ComponentRef Id="ApplicationFilesJ" />
             <ComponentRef Id="ApplicationFilesK" />
             <ComponentRef Id="RswAssetFiles" />
