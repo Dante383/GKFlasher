@@ -6,6 +6,7 @@ from gkbus.protocol.kwp2000.commands import WriteMemoryByAddress, RequestDownloa
 from gkbus.protocol.kwp2000.enums import CompressionType, EncryptionType
 from gkbus.exceptions import TimeoutException
 from gkbus.device import SerialKLineChannel
+from gkbus.channel import CanChannel
 from .ecu import ECU
 logger = logging.getLogger(__name__)
 
@@ -69,12 +70,17 @@ def prepare_flash_payloads(ecu: ECU, image: bytes, flash_calibration=True, flash
 	return payloads
 
 
-def read_page_16kib(ecu: ECU, offset: int, at_a_time: int = 254, progress_callback=False) -> bytearray:
+def read_page_16kib(ecu: ECU, offset: int, at_a_time: int = 254, progress_callback=False, log_callback=print) -> bytearray:
 	from . import kwp_compression
-	compressed = kwp_compression.available(ecu) and 0x80000 <= offset < 0x100000
+	# On CAN, encoding costs more than the wire time it saves. K-Line keeps compression.
+	compressed = (not isinstance(ecu.bus.transport.channel, CanChannel)
+		and kwp_compression.available(ecu) and 0x80000 <= offset < 0x100000)
 	address_start = offset
 	address_stop = offset+page_size_b
 	address = address_start
+
+	def retry(attempt, limit):
+		log_callback('[!] Read error; retrying ({}/{})'.format(attempt, limit))
 
 	payload = bytearray([0xFF]*(address_stop-address_start))
 
@@ -85,12 +91,12 @@ def read_page_16kib(ecu: ECU, offset: int, at_a_time: int = 254, progress_callba
 			at_a_time = (address_stop-address)
 
 		try:
-			fetched = (kwp_compression.read(ecu, address, at_a_time) if compressed else
-				ecu.read_memory_by_address(offset=address, size=at_a_time))
+			fetched = (kwp_compression.read(ecu, address, at_a_time, retry_callback=retry) if compressed else
+				ecu.read_memory_by_address(offset=address, size=at_a_time, retry_callback=retry))
 		except kwp2000.Kwp2000NegativeResponseException as e:
 			if compressed:
 				raise
-			logger.warning('Negative KWP response at offset %s! Filling requested section with 0xF. %s', hex(address), e)
+			log_callback('[!] Read error at 0x{:06X}: {}. Filling unread bytes with FF.'.format(address, e))
 			fetched = bytes()
 		if compressed:
 			at_a_time = len(fetched)
@@ -114,7 +120,7 @@ def read_page_16kib(ecu: ECU, offset: int, at_a_time: int = 254, progress_callba
 # it doesn't pad the read with 0xFFs or anything. If you request to read, for example,
 # the calibration zone, from 0x090000 to 0x094000 (16364 bytes) - then you'll only
 # get 16364 bytes back. 
-def read_memory(ecu: ECU, address_start: int, address_stop: int, progress_callback=False) -> bytearray:#, progress_callback):
+def read_memory(ecu: ECU, address_start: int, address_stop: int, progress_callback=False, log_callback=print) -> bytearray:#, progress_callback):
 	requested_size = address_stop-address_start
 	pages = int(requested_size/page_size_b) # 16kib per page 
 	buffer = bytearray([0xFF]*requested_size)
@@ -126,7 +132,7 @@ def read_memory(ecu: ECU, address_start: int, address_stop: int, progress_callba
 			if (progress_callback):
 				progress_callback.title('Page {}/{}, offset {}'.format(page+1, pages, hex(address)))
 
-			fetched = read_page_16kib(ecu, offset=address, progress_callback=progress_callback)
+			fetched = read_page_16kib(ecu, offset=address, progress_callback=progress_callback, log_callback=log_callback)
 			
 			buffer_start = (address-address_start)
 			buffer_end = buffer_start + len(fetched)
@@ -138,6 +144,10 @@ def read_memory(ecu: ECU, address_start: int, address_stop: int, progress_callba
 				break
 
 			page +=1
+
+	except IOError as exc:
+		log_callback('[!] Read error at 0x{:06X}: {}'.format(address, str(exc) or type(exc).__name__))
+		raise
 
 	except KeyboardInterrupt:
 		raise

@@ -62,8 +62,8 @@ def unpack(packet: bytes, maximum: int) -> bytes:
 	return bytes(data)
 
 
-def read(ecu, address: int, maximum: int) -> bytes:
-	packet = ecu.bus.execute(ReadCompressedMemory(address, maximum), retries=2).get_data()
+def read(ecu, address: int, maximum: int, retry_callback=None) -> bytes:
+	packet = ecu.bus.execute(ReadCompressedMemory(address, maximum), retries=2, retry_callback=retry_callback).get_data()
 	return unpack(bytes(packet), maximum)
 
 

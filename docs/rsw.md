@@ -39,7 +39,7 @@ be mapped and qualified before a serial implementation can claim to erase it.
   preparation and programming between CAN and K-Line. Partial final packets use
   their actual length; a zero-length PROGRAM flushes the RSW staging buffer.
   Both transports leave trailing erased bytes unwritten, keeping the last native
-  128-byte staging block. K-Line's final readback still covers the complete region.
+  128-byte staging block.
 - CAN uploads the native loader through its header-declared end plus the status
   byte, omitting only unused trailing `0xFF` padding. The complete generated asset
   remains unchanged. Both transports report when native RSW is running; CAN
@@ -63,8 +63,8 @@ be mapped and qualified before a serial implementation can claim to erase it.
 - The RAM image and bridge are read back before execution. Bytes outside selected
   regions in any shared erase sector are retained and restored. On an 8 Mbit
   chip this preserves the 0x80000-0x87FFF prefix when rewriting Boot2.
-- Native RSW checksum validation and exact selected-payload/preserved-byte
-  readback precede software reset and a diagnostic reconnect. A host-detected write failure
+- Native RSW checksum validation precedes software reset and a diagnostic
+  reconnect. No final full-region readback is performed. A host-detected write failure
   leaves the kernel running; the host does not reset into incomplete firmware.
   The original RSW retains its own watchdog and flash-fault reset behaviour.
 

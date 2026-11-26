@@ -50,7 +50,7 @@ def cli_read_eeprom (ecu: ECU, eeprom_size: int, address_start: int = None, addr
 
 	started_at = time.monotonic()
 	with alive_bar(requested_size, unit='B') as bar:
-		fetched = read_memory(ecu, address_start=address_start, address_stop=address_stop, progress_callback=bar)
+		fetched = read_memory(ecu, address_start=address_start, address_stop=address_stop, progress_callback=bar, log_callback=print)
 
 	eeprom_start = ecu.calculate_bin_offset(address_start)
 	eeprom_end = eeprom_start + len(fetched)

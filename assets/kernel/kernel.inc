@@ -45,6 +45,9 @@ CommandReset:
     CMPB RH5,#C_SOFTWARE_RESET
     JMPR cc_NE,CommandChecksum
     CALLR SendByte                   ; Acknowledge before resetting the CPU.
+IF CAN_TRANSPORT
+    CALLS 0,CAN_FLUSH                ; Complete the buffered reply before reset.
+ENDIF
     SRST                             ; Does not return.
 
 ; Command 'GetChecksum'

@@ -205,7 +205,6 @@ def run(ecu, mode, regions, key=None, baudrate=None, progress_callback=None, log
     from .kernel import Kernel, KernelLink, run_session
     from .mtos_kernel import prepare
     from .mtos_asm import mtos_baudrate
-    from .progress import Progress
 
     if key is None or not 0 <= key <= 0xFFFFFFFF:
         raise ValueError('K-Line RSW requires a four-byte Siemens key (--rsw-key)')
@@ -252,23 +251,8 @@ def run(ecu, mode, regions, key=None, baudrate=None, progress_callback=None, log
         for address, data in preserved:
             rsw.ccp_client.execute(ccp.commands.SetMemoryTransferAddress(0, 0, address))
             rsw.flash_file_6byte('preserved sector data', data, progress_callback, log_callback)
-        rsw.ccp_client.execute(ccp.commands.ActionService(0xC310))
-        status = rsw.ccp_client.execute(ccp.commands.DataUpload(1)).get_data()[0]
-        if status:
-            raise KernelError('Native RSW checksum validation failed: 0x{:02X}'.format(status))
-        expected = [(address, data) for _, address, _, data in regions] + preserved
-        kernel.log('[*] Verifying eeprom...')
-        progress = Progress(progress_callback, sum(len(data) for _, data in expected), 'Verifying RSW')
-        done = 0
-        try:
-            for address, data in expected:
-                if kernel.read_memory(address, len(data), progress, done=done) != data:
-                    raise KernelError('RSW readback differs at 0x{:06X}'.format(address))
-                done += len(data)
-        finally:
-            progress.finish()
+        rsw.verify(log_callback, progress_callback)
         kernel.critical = False
-        kernel.log('[+] Native RSW checksums and readback verified')
 
     try:
         finished = run_session(kernel, program, reset_when_done=True)

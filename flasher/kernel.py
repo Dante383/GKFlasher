@@ -215,6 +215,10 @@ class KernelLink:
 	def description(self):
 		return '{} baud'.format(self.rate)
 
+	@property
+	def read_block_size(self):
+		return read_block_size(self.rate)
+
 	def synchronize(self):
 		'''Transport-level recovery, when the link has its own framing.'''
 		pass
@@ -312,7 +316,7 @@ class Kernel:
 		self.log_callback = log_callback
 		self.progress_callback = progress_callback
 		self.baudrate = link.rate
-		self.block_size = read_block_size(self.baudrate)
+		self.block_size = link.read_block_size
 		if link.burst_limit is not None:
 			# A reply includes one checksum byte; keep it inside the same FIFO budget.
 			while self.block_size + 1 > link.burst_limit:

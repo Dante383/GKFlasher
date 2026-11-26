@@ -321,6 +321,8 @@ class ECU:
 			self._security_access_hyundai()
 		elif access_level == AccessLevel.SIEMENS_0xFD:
 			if not self._security_access_siemens():
+				# Returning to the flash session clears the normal read unlock.
+				self._security_access_hyundai()
 				return False
 		
 		self.access_level = access_level
@@ -334,7 +336,7 @@ class ECU:
 		description = self.read_memory_by_address(offset=self.get_region('calibration').read.address+0x40, size=8)
 		return ''.join([chr(x) for x in list(description)])
 
-	def read_memory_by_address (self, offset: int, size: int) -> bytes:
+	def read_memory_by_address (self, offset: int, size: int, retry_callback=None) -> bytes:
 		data = bytes()
 		channel = self.bus.transport.channel
 		timeout = None
@@ -348,7 +350,7 @@ class ECU:
 				kwp2000.commands.ReadMemoryByAddress(
 					offset=offset, 
 					size=size
-				), retries=2, timeout=timeout
+				), retries=2, timeout=timeout, retry_callback=retry_callback
 			)
 			data = response.get_data()
 			if response.frame.status != 0x63 or len(data) != size:
@@ -361,8 +363,8 @@ class ECU:
 				try:
 					one_at_a_time_amount = min(16, size)
 					for x in range(one_at_a_time_amount):
-						data += self.read_memory_by_address(offset+x, size=1)
-					data += self.read_memory_by_address(offset+one_at_a_time_amount, size=size-one_at_a_time_amount)
+						data += self.read_memory_by_address(offset+x, size=1, retry_callback=retry_callback)
+					data += self.read_memory_by_address(offset+one_at_a_time_amount, size=size-one_at_a_time_amount, retry_callback=retry_callback)
 				except kwp2000.Kwp2000NegativeResponseException as e:
 					raise e
 			else:

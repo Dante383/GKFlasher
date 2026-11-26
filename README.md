@@ -60,10 +60,9 @@ Pinouts for the Tiburon can be found on https://opengk.org.
 
 Launch `python3 gui.py` 
 
-The GUI uses Qt's Fusion style. Linux uses bundled DejaVu Sans fonts; Windows
-uses its native UI font and installed Consolas font. Keep `assets/fonts/` with the
-application; no font installation is needed. The packaged GUI includes these
-assets and their licence.
+Linux uses Qt's Fusion style with the system UI and monospace fonts. Windows
+uses its native UI rendering and installed Consolas font. No font files or
+separate font installation are required.
 
 
 ### CLI

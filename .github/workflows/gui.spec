@@ -28,7 +28,6 @@ a = Analysis(
     binaries=collect_dynamic_libs('openc166'),
     datas=[('..\\..\\flasher', 'flasher'),
            ('..\\..\\assets\\Siemens_T_Logo.ico', 'assets'),
-           ('..\\..\\assets\\checkmark.svg', 'assets'),
            ('..\\..\\assets\\lzss_codec.a66', 'assets'),
            ('..\\..\\assets\\rsw\\kline_rpc.a66', 'assets/rsw'),
            ('..\\..\\build\\out\\assets', 'assets'),
