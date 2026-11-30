@@ -77,11 +77,6 @@ Pinouts for the Tiburon can be found at https://opengk.org.
 
 Launch `python3 gui.py` 
 
-Linux uses Qt's Fusion style with the system UI and monospace fonts. Windows
-uses its native UI rendering and installed Consolas font. No font files or
-separate font installation are required.
-
-
 ### CLI
 
 See [Command line interface overview](docs/cli.md) for documentation 
