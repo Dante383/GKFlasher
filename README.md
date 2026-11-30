@@ -33,28 +33,45 @@ Assemble the loader binaries from source (required when running from a checkout)
 Alternatively, `make build` runs the same build process. Release packages already
 include the generated assets.
 
-Confirm that no errors ocurred
+## Supported interfaces
 
-Running the command `pip list` should show the following packages
--about-time
--alive-progress
--crcmod
--gkbus
--grapheme
--pyftdi
--PyQt5
--PyQt5-Qt5
--PyQt5-sip
--pyserial
--pyusb
--PyYAML
--setuptools
--python-can
+Connectivity is handled by the [GKBus](https://github.com/Dante383/gkbus) library, and that's where you'll find the most up to date list of supported hardware.
+
+- KKL/FTDI cables - supports both genuine and knockoff (usually CH340) adapters. A genuine FTDI adapter is recommended for best performance. K+CAN adapters are supported, but only for K-Line - currently it's impossible to use CANBus through such an adapter, you'll need a separate CANBus interface or a J2534.
+
+- SocketCAN - native CAN (e.g. `can0`) interfaces on Linux. Recommended: Canable with Candlelight firmware
+
+- python-can - every CANBus interface supported by [python-can](https://python-can.readthedocs.io/en/stable/interfaces.html) - such as Kvaser, PCAN, Vector, CANsub, etc.
+
+- OpenPort 2.0 - works on all platforms via the [openport-j2534 driver](https://github.com/bisak/openport-j2534) (bundled in)
+
+## Supported ECUs
+
+### SIMK41 ✅ - **Full support**
+
+Keep in mind that SIMK41 does not support KWP2000 over CAN or CCP - K-Line only.
+
+### SIMK43 ✅ - **Full support**
+
+Full support, including 8mbit dev ECUs and [OpenGK custom firmware](https://github.com/OpenGK-org/opengk-custom-firmware)
+
+### SIM2K-47 ✅
+
+**Full support**, including immobilizer. Tested only on 2008 i30 FD, units from other cars might fail to autoidentify but should still work fully - please let us know if you run into it.
+BSL not tested but should work - same CPU and EEPROM.
+
+### SIM2K-141 - ⚠️ no support yet
+
+**No support yet**, but trivial to implement - same security algo, same protocol, CCP turned on by default with no key validation as in other ECUs. We have almost everything needed and support should be added soon. Only missing thing is offsets for the checksum - algo is believed to be the same. Contributions regarding the checksum definitions are welcome, hop on our discord!
+
+### ME7 (1.6 Tiburon) - ❌ not supported, see below
+
+Experimental support was achieved on a dev branch but due to massive differences compared to the Siemens/Continental units, it likely won't be merged upstream. BSL should work - same CPU and EEPROM
 
 ## Usage 
 
-Connect your K-line or CANbus adapter to your computer and the vehicle (or ECU for bench setup).
-Pinouts for the Tiburon can be found on https://opengk.org. 
+Connect your K-line/CANbus/J2534 adapter to your computer and the vehicle (or ECU for bench setup).
+Pinouts for the Tiburon can be found at https://opengk.org. 
 
 ### GUI
 
@@ -67,155 +84,7 @@ separate font installation are required.
 
 ### CLI
 
-Launch `python3 gkflasher.py --protocol {canbus/kline} --interface {can0//dev/ttyUSB0}`. If it detects EEPROM size and calibration - all is good, you can proceed! 
-
-### Reading 
-
-Add `--read` to the parameters. By default the output
-will be saved to `output_{address start}_to_{address stop}.bin`. You can use `--output {filename}` to override that
-
-You can use `--address_start` and `--address_stop` to only read a certain portion.
-
-Be aware that GKFlasher will always pad the output with 0xFF's to match the EEPROM size. For example, reading 16384 bytes from 0x090000 to 0x094000 (calibration zone) on 
-an 8mbit EEPROM will still result in a 1mb output file. 
-
-### Flashing 
-
-Add `--flash {filename}` to the parameters. GKFlasher will attempt to detect current ECU calibration version 
-and the calibration version of the file you're trying to flash before asking you for confirmation.
-
-You don't need to flash the whole bin at once. You can also use `--flash-calibration {filename}` and `--flash-program {filename}`
-
-You can use `--address_start` and `--address_stop` to only overwrite a certain portion. Be aware that input file offsets must match with intended EEPROM offset. 
-For example, if you want to flash only the calibration zone (0x090000 - 0x094000 on 8mbit eeprom) the calibration zone must be located at 0x090000 - 0x094000 in the input file.
-This behaviour is followed by default by GKFlasher's --read command.
-
-### Parameters 
-
-`-c --config {filename}` - Load the config file (default: gkflasher.yml). You could use this for example to prepare different configurations for different vehicles you're working on.
-
-`-p --protocol {protocol}` - Currently supported: `canbus` and `kline`
-
-`-b --baudrate {baudrate}`
-
-`--desired-baudrate {baudrate identifier}` - Select a K-Line speed preset from
-`ecu_definitions.py`. Omit for automatic selection, or use `0x01` to stay at
-10400 baud. For example, select the 125000-baud preset with:
-
-```powershell
-python gkflasher.py --protocol kline --interface COM69 --desired-baudrate 0x05 --read-calibration
-```
-
-`--session-baudrate {baudrate}` - Override the physical session speed. Use with
-`--desired-baudrate 0x06` to request a custom rate from compatible firmware.
-
-`--kline-p4-min {milliseconds}` - Override the gap between K-Line request bytes.
-Omit to use the default timing.
-
-See [OpenGK high-speed K-Line](docs/high-speed-kline.md) for automatic discovery,
-custom-rate examples and timing details.
-
-`-i --interface {interface}` - for example `/dev/ttyUSB0` or `COM3` (K-Line), `can0` (SocketCAN), `pcan:PCAN_USBBUS1` (python-can interface:channel) or `j2534:openport` (J2534 adapter, K-Line and CAN; `j2534` for the first installed one). If the interface isn't found, GKFlasher lists the available ones to choose from
-
-`-r --read`
-
-`--read-calibration` - Read just the calibration zone. You can always use `--address-start` and `--address-stop` manually - this just adjusts the offset based on the ECU for you
-
-`--read-program` - Read just the program zone.
-
-`--id` - display ECU identification parameters (KWP service 0x1A)
-
-`--correct-checksum {filename}`
-
-`--clear-adaptive-values`
-
-`-o --output {filename}` - Filename to save the EEPROM dump
-
-`-f --flash {input filename}`
-
-`--flash-calibration {input filename}`
-
-`--flash-program {input filename}`
-
-`-s --address_start {offset}` - Offset to start reading/flashing from 
-
-`-e --address_stop {offset}` - Offset to stop reading/flashing at
-
-`--bin-to-sie {input filename}` - Convert BIN to SIE for (Chip-off) Flashing
-
-`--sie-to-bin {input filename}` - Convert SIE to BIN after (Chip-off) Flashing
-
-`--bsl` - Bootstrap loader, with the ECU in boot mode: read/write the whole external flash (boot sectors included) or read the internal ROM, on the K-line interface. See [docs/bsl.md](docs/bsl.md). Use with `--bsl-mode {hwinfo,read,readint,write}`, `--bsl-image {file}`, `--bsl-baudrate`, `--bsl-driver {auto,i4,v6}`.
-
-BSL defaults to automatic discovery: it connects at the 57600-baud entry rate,
-then qualifies the fastest supported candidate up to 750k baud.
-
-See the BSL wiring instructions before connecting an adapter to the board.
-
-`--mtos` - Mini Test Operating System - upload and execute a small routine in ECU RAM. See [docs/mtos.md](docs/mtos.md). Use with `--mtos-key`, `--mtos-mode {hello,dump,payload,loader,probe,read,read-calibration,flash-calibration,fullflash}`, and `--mtos-payload {file}` for write/payload modes.
-
-MTOS automatically selects its K-Line transfer speed. Use `--desired-baudrate`
-or the GUI's Desired Baudrate dropdown to override it; see
-[K-Line baudrate details](docs/high-speed-kline.md#ram-loaders).
-
-CAN MTOS uses the RSW CAN message objects at the selected CAN bitrate, with the
-same flash driver and verification as the K-Line kernel. Custom `payload` and
-`loader` files currently require K-Line.
-
-Optional MTOS write arguments:
-`[--no-verify] [--skip-backup] [--force-write] [--override-safety-checks]`.
-
-- `--no-verify` (alias `--skip-verify`): skip read-back verification.
-- `--skip-backup`: do not save a backup; preservation/comparison may still require a read.
-- `--force-write`: rewrite all selected sectors, even when they already match.
-- `--override-safety-checks`: allow unrecognized BIN identifiers; size, reset-vector and hardware checks remain.
-
-These options apply to `flash-calibration` and `fullflash`. MTOS uses qualified
-2 KiB XRAM staging and LZSS compression when it saves enough data, otherwise raw
-blocks. The decoder validates each compressed block before calling the existing
-flash driver. Normal sector and final verification remain enabled by default.
-
-`--mtos-attach` is the recovery path for a kernel left running after a failed
-write. Keep ECU power on and reuse the same interface and write mode; do not
-start a normal KWP session against the running kernel.
-Use the explicit baudrate in the previous job's recovery command. Without one,
-attach checks the 57600 entry rate retained by successful automatic BSL sessions.
-
-RSW flashing is available over CAN and K-Line on supported SIMK43 I4 layouts.
-For K-Line, supply the ECU's Siemens key with `--rsw-key`. The desired baudrate
-selects the RAM transport speed (automatic by default; `0x06` explicitly selects 750000).
-The RSW tab provides the same key field and uses the Desired Baudrate dropdown.
-
-```bash
-python gkflasher.py --protocol kline --interface COM69 --rsw-cal firmware.bin --rsw-key 0x2d381c78 --desired-baudrate 0x06
-```
-
-K-Line runs the actual native RSW command/erase/program/checksum routines from
-RAM. MTOS supplies only the RAM bootstrap and the existing kernel UART RPC;
-it does not use the MTOS flash programming backend. No persistent firmware
-patch or RSW flash installation is needed. See [RSW details](docs/rsw.md).
-K-Line virginization is unavailable: the bundled native RSW sector table does
-not define that erase region.
-
-`--rsw-boot1 {input filename}` - Flash Boot1 using RSW bootstrap
-
-`--rsw-boot2 {input filename}` - Flash Boot2 using RSW bootstrap
-
-`--rsw-asw {input filename}` - Flash ASW using RSW bootstrap
-
-`--rsw-cal {input filename}` - Flash CAL using RSW bootstrap
-
-`--rsw-full {input filename}` - Flash full image set using RSW bootstrap
-
-`--rsw-virginize` - Virginize ECU using RSW bootstrap
-
-`--immo` - Immobilizer functions
-
-`-v --verbose` - Enable debug logging
-
-`-l --logger` - Start KWP2000 Datalogger 
-
-
+See [Command line interface overview](docs/cli.md) for documentation 
 
 ### OpenGK high-speed K-Line
 
