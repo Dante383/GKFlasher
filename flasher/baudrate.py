@@ -1,17 +1,13 @@
 """Read-only SIMK K-Line baud discovery, independent of firmware identifiers."""
-import time
-
 from gkbus.protocol import kwp2000
 
 from .ecu import DesiredBaudrate, enable_security_access
 
-DISCOVERY_TIMEOUT = 1.0
 RESPONSE_TIMEOUT = 0.08
-MIN_PROBE_TIME = 0.35
 
 
-def _discover_baudrate(ecu, log, deadline):
-    """Probe within the time budget; retain only a rate with a matching read."""
+def _discover_baudrate(ecu, log):
+    """Check candidates from fastest to slowest; retain only a matching read."""
     bus = ecu.bus
     channel = bus.transport.channel
     session = kwp2000.enums.DiagnosticSession.FLASH_REPROGRAMMING
@@ -22,11 +18,7 @@ def _discover_baudrate(ecu, log, deadline):
     confirmed_rate = startup.baudrate
 
     def execute(command):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError('K-Line baud discovery time limit reached')
-        bus.transport.set_timeout(min(RESPONSE_TIMEOUT, remaining))
-        return bus.execute(command, timeout=min(RESPONSE_TIMEOUT, remaining))
+        return bus.execute(command, timeout=RESPONSE_TIMEOUT)
 
     def read_sample():
         nonlocal confirmed_rate
@@ -36,7 +28,7 @@ def _discover_baudrate(ecu, log, deadline):
         except kwp2000.Kwp2000NegativeResponseException as exc:
             # A valid refusal also establishes which UART rate answered.
             confirmed_rate = channel.get_baudrate()
-            if exc.status.identifier != 0x33 or deadline - time.monotonic() < 0.25:
+            if exc.status.identifier != 0x33:
                 raise
             # A session change can revoke access. Discovery must not wait out a
             # security delay; normal connection setup retains its usual policy.
@@ -74,8 +66,6 @@ def _discover_baudrate(ecu, log, deadline):
     candidates = ((6, (750000,)), (5, (125000, 107143)),
                   (4, (57692,)), (3, (39474, 37500)), (2, (19231,)))
     for selector, rates in candidates:
-        if deadline - time.monotonic() < MIN_PROBE_TIME:
-            break
         handoff_accepted = False
         try:
             requested = DesiredBaudrate(selector, rates[0])
@@ -94,8 +84,6 @@ def _discover_baudrate(ecu, log, deadline):
             except IOError:
                 pass
             for rate in rates:
-                if deadline - time.monotonic() < 0.15:
-                    break
                 channel.set_baudrate(rate)
                 channel.reset_buffers()
                 try:
@@ -121,15 +109,15 @@ def _discover_baudrate(ecu, log, deadline):
 
 
 def discover_baudrate(ecu, log=print):
-    """Bound discovery to one second; resume keepalive only on a proven link."""
+    """Try candidates with short response waits; resume keepalive only on a proven link."""
     bus = ecu.bus
-    deadline = time.monotonic() + DISCOVERY_TIMEOUT
     original_timeout = bus.transport.timeout
     thread = getattr(bus, '_keepalive_thread', None)
     restart_keepalive = thread is not None and thread.is_alive()
     bus._stop_keepalive()
     try:
-        selected = _discover_baudrate(ecu, log, deadline)
+        bus.transport.set_timeout(RESPONSE_TIMEOUT)
+        selected = _discover_baudrate(ecu, log)
     finally:
         bus.transport.set_timeout(original_timeout)
     if restart_keepalive:

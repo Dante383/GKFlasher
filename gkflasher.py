@@ -385,7 +385,7 @@ def cli_choose_ecu ():
 	return ECU_IDENTIFICATION_TABLE[choice]
 
 def cli_identify_ecu (bus: kwp2000.Kwp2000Protocol):
-	print('[*] Trying to identify ECU automatically.. ')
+	print('[*] Trying to identify ECU')
 	
 	try:
 		ecu = identify_ecu(bus)

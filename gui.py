@@ -517,7 +517,7 @@ class Ui(QtWidgets.QMainWindow):
 		log_callback.emit('[*] Security Access')
 		enable_security_access(self.bus)
 
-		log_callback.emit('[*] Trying to identify ECU.. ')
+		log_callback.emit('[*] Trying to identify ECU')
 		if self.ecusBox.currentData() == -1:
 			ecu = identify_ecu(self.bus)
 		else:
