@@ -194,5 +194,11 @@ input uses the kernel's existing 512-byte buffer. Less compressible write blocks
 use the original raw flash driver. Erase ordering and final verification remain
 unchanged. No firmware update is required for BSL compression.
 
-The codec has been executed and checked on the C167 through MTOS; cold BSL
-read/write hardware validation is still required.
+## Automatic baudrate
+
+Automatic BSL starts at 57600 baud. A RAM-only timer measurement of a short UART packet supplies the
+UART divider calculation; discovery checks that the adapter accepts each trial
+rate before changing the ECU UART. The trial sends a readiness byte, round-trips
+data and restores the entry rate before accepting a result. Successful jobs
+leave the kernel at 57600 baud for the next automatic connection.
+

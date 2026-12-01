@@ -2,6 +2,7 @@
 ; Trial round-trips 256 bytes and always restores the original UART before
 ; accepting A5 at the original rate. Commit is allowed only after a passed trial.
 ; R8=reload, R10=0 trial / 1 commit, R11=entry reload.
+; A trial announces readiness with 55H after changing UART speed.
 ; Returns R8=0 success / 1 timeout.
 $MOD167
 $INCLUDE (REG167.INC)
@@ -37,6 +38,10 @@ Main PROC FAR
     CMP R7,#1
     JMPR cc_EQ,Commit
     MOV R8,#1
+    MOVB RL5,#055H
+    CALLA cc_UC,SendByte
+    CMP R2,#0
+    JMPA cc_EQ,Restore
     MOV R1,#0F800H
     MOV R6,#256
 Receive:
@@ -53,27 +58,9 @@ Receive:
     MOV R6,#256
 Transmit:
     MOVB RL5,[R1+]
-    BCLR S0RIR
-    MOVB S0TBUF,RL5
-    MOV R2,#32
-    MOV R3,#0
-TxWait:
-    SRVWDT
-    JB S0TIR,TxDone
-    SUB R3,#1
-    JMPR cc_NE,TxWait
-    SUB R2,#1
-    JMPR cc_NE,TxWait
-    JMPR cc_UC,Restore
-TxDone:
-    BCLR S0TIR
-    CALLA cc_UC,WaitRx
+    CALLA cc_UC,SendByte
     CMP R2,#0
-    JMPR cc_EQ,Restore
-    MOVB RL4,S0RBUF
-    BCLR S0RIR
-    CMPB RL4,RL5
-    JMPR cc_NE,Restore
+    JMPA cc_EQ,Restore
     SUB R6,#1
     JMPR cc_NE,Transmit
     MOV R8,#0
@@ -113,6 +100,115 @@ Exit:
     POP R1
     RETS
 Main ENDP
+SendByte PROC NEAR
+    BCLR S0RIR
+    BCLR S0TIR
+    MOVB S0TBUF,RL5
+    MOV R2,#32
+    MOV R3,#0
+TxWait:
+    SRVWDT
+    JB S0TIR,TxDone
+    SUB R3,#1
+    JMPR cc_NE,TxWait
+    SUB R2,#1
+    JMPR cc_NE,TxWait
+    RET
+TxDone:
+    BCLR S0TIR
+    CALLA cc_UC,WaitRx
+    CMP R2,#0
+    JMPR cc_EQ,SendDone
+    MOVB RL4,S0RBUF
+    BCLR S0RIR
+    CMPB RL4,RL5
+    JMPR cc_EQ,SendDone
+    MOV R2,#0
+SendDone:
+    RET
+SendByte ENDP
+
+; Measure eight 00H characters using RXD0 (P3.11). Each low pulse spans
+; nine bit periods; GPT1 T3 runs at fCPU/16. Measuring the pulses themselves
+; excludes USB scheduling and adapter-inserted gaps between characters.
+; Returns R8=timer ticks, R15=0 success / 1 invalid or missing data.
+MeasureClock PROC FAR
+    PUSH R1
+    PUSH R2
+    PUSH R3
+    PUSH R4
+    PUSH R5
+    PUSH R6
+    PUSH R7
+    PUSH DPP3
+    PUSH PSW
+    PUSH T3CON
+    PUSH T3
+    BCLR IEN
+    MOV DPP3,#3
+    MOV T3CON,#1
+    MOV R15,#1
+    MOVB RL5,#055H
+    CALLA cc_UC,SendByte
+    CMP R2,#0
+    JMPR cc_EQ,ClockRestore
+    MOV R6,#8
+    MOV R8,#0
+ClockReceive:
+    MOV R2,#32
+    MOV R3,#0
+ClockWaitLow:
+    SRVWDT
+    JNB P3.11,ClockLow
+    SUB R3,#1
+    JMPR cc_NE,ClockWaitLow
+    SUB R2,#1
+    JMPR cc_NE,ClockWaitLow
+    JMPR cc_UC,ClockRestore
+ClockLow:
+    MOV T3,#0
+    BSET T3R
+    MOV R2,#32
+    MOV R3,#0
+ClockWaitHigh:
+    SRVWDT
+    JB P3.11,ClockHigh
+    SUB R3,#1
+    JMPR cc_NE,ClockWaitHigh
+    SUB R2,#1
+    JMPR cc_NE,ClockWaitHigh
+    JMPR cc_UC,ClockRestore
+ClockHigh:
+    BCLR T3R
+    MOV R4,T3
+    ADD R8,R4
+    BCLR S0RIR
+    SUB R6,#1
+    JMPR cc_NE,ClockReceive
+    ; The stop-bit edge precedes ASC reception-complete. Consume that final
+    ; character before returning, so its interrupt cannot masquerade as echo.
+    CALLA cc_UC,WaitRx
+    CMP R2,#0
+    JMPR cc_EQ,ClockRestore
+    MOVB RL4,S0RBUF
+    BCLR S0RIR
+    MOV R15,#0
+ClockRestore:
+    BCLR T3R
+    POP T3
+    POP T3CON
+    POP PSW
+    POP DPP3
+    POP R7
+    POP R6
+    POP R5
+    POP R4
+    POP R3
+    POP R2
+    POP R1
+    RETS
+MeasureClock ENDP
+
 WaitRx PROC NEAR
     MOV R2,#32
     MOV R3,#0

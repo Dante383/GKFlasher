@@ -1,6 +1,7 @@
 """Bounded LZSS blocks and CRC-checked RAM helpers shared by flash transports."""
 from collections import defaultdict
 import struct
+import time
 from dataclasses import dataclass
 
 from .kernel import DRIVER_ENTRY, FLASH_READ_BASE, DATA_BUFFER, Flash, KernelError, Progress
@@ -135,15 +136,40 @@ class RamCodec:
 		if 'Encode' not in self.entries:
 			return self.kernel.read_memory(address, size, progress)
 		out = bytearray()
+		raw_until = 0
+		sample_at = 0
 		while len(out) < size:
 			self.kernel.check_stop()
 			source = address + len(out)
 			count = min(BLOCK_SIZE, size - len(out), 0x10000 - (source & 0xFFFF))
+			if len(out) < raw_until:
+				count = min(raw_until - len(out), size - len(out))
+				out.extend(self.kernel.read_memory(source, count))
+				if progress:
+					progress(len(out))
+				continue
+			if len(out) >= sample_at:
+				# A small raw sample avoids running the CPU encoder on dense code.
+				data = self.kernel.read_memory(source, min(256, size - len(out)))
+				out.extend(data)
+				sample_at = min(size, len(out) + 0x4000)
+				if len(encode(data)) > len(data) // 4:
+					raw_until = sample_at
+				if progress:
+					progress(len(out))
+				continue
+			started = time.monotonic()
 			result = self.kernel.call(self.entries['Encode'], [source & 0xFFFF, source >> 16,
 				count, self.layout.output, self.layout.block_size, 0, 0, 0])
+			encoding_time = time.monotonic() - started
 			consumed, packed_size, crc = result[:3]
 			if result[7] or not 0 < consumed <= count or not 0 < packed_size <= self.layout.block_size:
 				raise KernelError('Invalid compressed-read result')
+			# If encoding costs more than the wire time it saves, read the next
+			# 16 KiB raw, then sample again for a change to compressible data.
+			wire_saving = max(0, consumed - packed_size) * 10 / self.kernel.baudrate
+			if encoding_time >= wire_saving:
+				raw_until = min(size, len(out) + 0x4000)
 			if packed_size >= consumed:
 				data = self.kernel.read_memory(source, count)
 			else:

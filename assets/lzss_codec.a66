@@ -168,7 +168,6 @@ Encode ENDP
 ENDIF
 
 Decode PROC FAR
-    PUSH R0
     PUSH R1
     PUSH R2
     PUSH R3
@@ -176,11 +175,10 @@ Decode PROC FAR
     PUSH R5
     PUSH R6
     PUSH R7
-    SUB SP,#4
-    NOP
-    MOV R0,SP
-    MOV [R0],R12
-    MOV [R0+#2],R10
+    ; Keep CRC and output base in caller-saved registers. Stack locals here
+    ; would overlap the BSL register bank when Program calls Decode.
+    MOV R13,R12
+    MOV R14,R10
     MOV R1,R8
     MOV R2,R10
     MOV R3,R1
@@ -233,7 +231,7 @@ DecodeMatch:
     MOV R11,R2
     SUB R11,R5
     JMPA cc_C,DecodeExit
-    MOV R5,[R0+#2]
+    MOV R5,R14
     CMP R11,R5
     JMPA cc_ULT,DecodeExit
     MOV R12,R2
@@ -250,7 +248,7 @@ DecodeCopy:
 DecodeComplete:
     CMP R1,R3
     JMPR cc_NE,DecodeExit
-    MOV R1,[R0+#2]
+    MOV R1,R14
     MOV R10,#0FFFFH
 DecodeCrc:
     MOVB RL5,[R1+]
@@ -258,12 +256,10 @@ DecodeCrc:
     CALLA cc_UC,CrcByte
     CMP R1,R4
     JMPR cc_NE,DecodeCrc
-    CMP R10,[R0]
+    CMP R10,R13
     JMPR cc_NE,DecodeExit
     MOV R15,#0
 DecodeExit:
-    ADD SP,#4
-    NOP
     POP R7
     POP R6
     POP R5
@@ -271,7 +267,6 @@ DecodeExit:
     POP R3
     POP R2
     POP R1
-    POP R0
     RETS
 Decode ENDP
 

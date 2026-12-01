@@ -2,6 +2,7 @@
 from gkbus.protocol import kwp2000
 
 from .ecu import DesiredBaudrate, enable_security_access
+from .memory import FAST_KWP_ADDRESS, FAST_KWP_MARKER
 
 RESPONSE_TIMEOUT = 0.08
 
@@ -63,8 +64,17 @@ def _discover_baudrate(ecu, log):
 
     # Generic selector/rate candidates, not a firmware lookup. The same selector
     # can produce different physical rates on different UART clock configurations.
-    candidates = ((6, (750000,)), (5, (125000, 107143)),
-                  (4, (57692,)), (3, (39474, 37500)), (2, (19231,)))
+    candidates = ((5, (125000, 107143)), (4, (57692,)),
+                  (3, (39474, 37500)), (2, (19231,)))
+    # Stock custom-rate parsers can accept selector 6 but apply another rate.
+    # Only try it when the firmware advertises the corrected high-speed handler.
+    try:
+        marker = execute(kwp2000.commands.ReadMemoryByAddress(
+            FAST_KWP_ADDRESS, len(FAST_KWP_MARKER))).get_data()
+        if bytes(marker) == FAST_KWP_MARKER:
+            candidates = ((6, (750000,)),) + candidates
+    except (IOError, kwp2000.Kwp2000NegativeResponseException):
+        pass
     for selector, rates in candidates:
         handoff_accepted = False
         try:
