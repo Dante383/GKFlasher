@@ -167,6 +167,9 @@ SyncReply:
     MOV R1,#06795H
     MOV 0EE10H,R1
     CALLA cc_UC,WaitTx
+    ; Control already released RX before replying. Do not clear a new command
+    ; that the host may have sent immediately after receiving the sync reply.
+    JMPA cc_UC,RxWait
 Discard:
     MOV R1,#05595H
     MOV 0EE20H,R1
