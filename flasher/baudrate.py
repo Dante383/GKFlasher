@@ -102,7 +102,7 @@ def _discover_baudrate(ecu, log):
                     continue
                 if sample != baseline:
                     raise ValueError('Calibration differs at candidate baudrate')
-                log('[+] Automatically selected {} baud'.format(rate))
+                log('[*] Automatically selected {} baud'.format(rate))
                 # Retain the rate actually proven on the wire, including when a
                 # preset's nominal rate differs from its physical UART divider.
                 return DesiredBaudrate(selector, rate)
@@ -114,7 +114,7 @@ def _discover_baudrate(ecu, log):
         except (IOError, ValueError):
             pass
         restore_startup()
-    log('[+] Automatically selected 10400 baud')
+    log('[*] Automatically selected 10400 baud')
     return startup
 
 
