@@ -70,13 +70,13 @@ def prepare_flash_payloads(ecu: ECU, image: bytes, flash_calibration=True, flash
 	return payloads
 
 
-def read_page_16kib(ecu: ECU, offset: int, at_a_time: int = 254, progress_callback=False, log_callback=print) -> bytearray:
+def read_page_16kib(ecu: ECU, offset: int, at_a_time: int = 254, progress_callback=False, log_callback=print, size: int = page_size_b) -> bytearray:
 	from . import kwp_compression
 	# On CAN, encoding costs more than the wire time it saves. K-Line keeps compression.
 	compressed = (not isinstance(ecu.bus.transport.channel, CanChannel)
 		and kwp_compression.available(ecu) and 0x80000 <= offset < 0x100000)
 	address_start = offset
-	address_stop = offset+page_size_b
+	address_stop = offset+size
 	address = address_start
 
 	def retry(attempt, limit):
@@ -122,17 +122,18 @@ def read_page_16kib(ecu: ECU, offset: int, at_a_time: int = 254, progress_callba
 # get 16364 bytes back. 
 def read_memory(ecu: ECU, address_start: int, address_stop: int, progress_callback=False, log_callback=print) -> bytearray:#, progress_callback):
 	requested_size = address_stop-address_start
-	pages = int(requested_size/page_size_b) # 16kib per page 
+	pages = ceil(requested_size/page_size_b) # Include a partial final page.
 	buffer = bytearray([0xFF]*requested_size)
 	address = address_start
 
 	try:
 		page = 0
-		while True:
+		while address < address_stop:
 			if (progress_callback):
 				progress_callback.title('Page {}/{}, offset {}'.format(page+1, pages, hex(address)))
 
-			fetched = read_page_16kib(ecu, offset=address, progress_callback=progress_callback, log_callback=log_callback)
+			fetched = read_page_16kib(ecu, offset=address, progress_callback=progress_callback, log_callback=log_callback,
+				size=min(page_size_b, address_stop-address))
 			
 			buffer_start = (address-address_start)
 			buffer_end = buffer_start + len(fetched)
