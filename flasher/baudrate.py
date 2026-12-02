@@ -1,6 +1,7 @@
 """Read-only SIMK K-Line baud discovery, independent of firmware identifiers."""
 from gkbus.protocol import kwp2000
 
+from ecu_definitions import BAUDRATES, BAUDRATE_ALTERNATIVES
 from .ecu import DesiredBaudrate, enable_security_access
 from .memory import FAST_KWP_ADDRESS, FAST_KWP_MARKER
 
@@ -62,17 +63,18 @@ def _discover_baudrate(ecu, log):
         log('[!] Baud discovery unavailable: {}. Keeping 10400 baud.'.format(exc))
         return startup
 
-    # Generic selector/rate candidates, not a firmware lookup. The same selector
-    # can produce different physical rates on different UART clock configurations.
-    candidates = ((5, (125000, 107143)), (4, (57692,)),
-                  (3, (39474, 37500)), (2, (19231,)))
+    candidates = [
+        (selector, (rate, *BAUDRATE_ALTERNATIVES.get(selector, ())))
+        for selector, rate in sorted(BAUDRATES.items(), reverse=True)
+        if rate > startup.baudrate
+    ]
     # Stock custom-rate parsers can accept selector 6 but apply another rate.
     # Only try it when the firmware advertises the corrected high-speed handler.
     try:
         marker = execute(kwp2000.commands.ReadMemoryByAddress(
             FAST_KWP_ADDRESS, len(FAST_KWP_MARKER))).get_data()
         if bytes(marker) == FAST_KWP_MARKER:
-            candidates = ((6, (750000,)),) + candidates
+            candidates.insert(0, (0x06, (750000,)))
     except (IOError, kwp2000.Kwp2000NegativeResponseException):
         pass
     for selector, rates in candidates:
