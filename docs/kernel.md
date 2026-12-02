@@ -32,7 +32,7 @@ make check  # builds, then compares the generated binaries with a fresh assembly
 ```
 
 On Windows, `python tools/build.py` works without make. The assembler is pinned
-to openc166 0.7.6, matching opengk-custom-firmware. `python tools/build.py --check`
+to openc166 0.2.5, matching opengk-custom-firmware. `python tools/build.py --check`
 verifies an existing build without writing; `make clean` removes only build/out.
 
 Outputs are `build/out/assets/*.bin`, assembly listings/symbol maps under
