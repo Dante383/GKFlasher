@@ -37,25 +37,22 @@ BUS_NAMES = {Bus.KLINE: 'K-Line', Bus.CANBUS: 'CAN bus'}
 
 
 def configure_appearance(app):
-	"""Keep native Windows rendering and load bundled fonts on other platforms."""
+	"""Use system fonts while retaining native Windows rendering."""
 	root = os.path.dirname(os.path.abspath(__file__))
 	if os.name != 'nt':
-		for filename in ('DejaVuSans.ttf', 'DejaVuSans-Bold.ttf', 'DejaVuSansMono.ttf'):
-			path = os.path.join(root, 'assets', 'fonts', filename)
-			if QFontDatabase.addApplicationFont(path) == -1:
-				raise RuntimeError('Could not load bundled GUI font: {}'.format(path))
 		app.setStyle('Fusion')
-		font = QFont('DejaVu Sans')
+		font = QFontDatabase.systemFont(QFontDatabase.GeneralFont)
 		font.setPixelSize(11)
 		font.setHintingPreference(QFont.PreferFullHinting)
 		app.setFont(font)
 	app.setAttribute(Qt.AA_DontUseNativeDialogs, os.name != 'nt')
 	with open(os.path.join(root, 'flasher', 'gkflasher.qss'), encoding='utf-8') as stylesheet:
 		style = stylesheet.read()
-	if os.name == 'nt':
-		style = style.replace('"DejaVu Sans"', '"MS Shell Dlg 2"').replace('"DejaVu Sans Mono"', '"Consolas"')
-	else:
-		# DejaVu's wider glyphs need slightly less padding to fit all tab headings.
+	if os.name != 'nt':
+		fixed_font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+		style = style.replace('"MS Shell Dlg 2"', '"{}"'.format(font.family()))
+		style = style.replace('"Consolas"', '"{}"'.format(fixed_font.family()))
+		# Retain the existing Linux tab spacing.
 		style += '\nQTabBar::tab { padding: 6px 7px; }\n'
 	style = style.replace('url("assets/', 'url("{}/assets/'.format(root.replace('\\', '/')))
 	app.setStyleSheet(style)
@@ -84,6 +81,9 @@ try:
 	with open(log_path, 'a+') as f:
 		f.write('\n\nGKFlasher GUI launched, {}\n'.format(__version__))
 	logging.basicConfig(level=4, filename=log_path, datefmt='%Y-%m-%d %H:%M:%S.%f')
+	# Per-frame third-party debug output slows CAN transfers; retain faults.
+	logging.getLogger('can').setLevel(logging.WARNING)
+	logging.getLogger('isotp').setLevel(logging.WARNING)
 except KeyboardInterrupt:
 	pass
 except Exception as e:
@@ -506,7 +506,10 @@ class Ui(QtWidgets.QMainWindow):
 				self.bus.transport.channel.set_baudrate(desired_baudrate.baudrate)
 				self.bus.execute(desired_baudrate.session_command(DiagnosticSession.FLASH_REPROGRAMMING))
 
-		if not automatic_baudrate:
+		if automatic_baudrate:
+			# Use the ECU's shorter timing for startup identification as well.
+			negotiate_timing(self.bus)
+		else:
 			log_callback.emit('[*] Set timing parameters to maximum')
 			if not negotiate_timing(self.bus):
 				log_callback.emit('[!] Not supported on this ECU!')
@@ -514,7 +517,7 @@ class Ui(QtWidgets.QMainWindow):
 		log_callback.emit('[*] Security Access')
 		enable_security_access(self.bus)
 
-		log_callback.emit('[*] Trying to identify ECU.. ')
+		log_callback.emit('[*] Trying to identify ECU')
 		if self.ecusBox.currentData() == -1:
 			ecu = identify_ecu(self.bus)
 		else:
@@ -595,7 +598,7 @@ class Ui(QtWidgets.QMainWindow):
 		eeprom = bytearray([0xFF]*eeprom_size)
 
 		progress = Progress(progress_callback, requested_size)
-		fetched = read_memory(ecu, address_start=address_start, address_stop=address_stop, progress_callback=progress)
+		fetched = read_memory(ecu, address_start=address_start, address_stop=address_stop, progress_callback=progress, log_callback=log_callback.emit)
 
 		eeprom_start = ecu.calculate_bin_offset(address_start)
 		eeprom_end = eeprom_start + len(fetched)

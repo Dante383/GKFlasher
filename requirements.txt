@@ -1,6 +1,6 @@
 alive_progress==3.3.0
 crcmod==1.7
-gkbus==0.6.16
+gkbus==0.6.17
 pyqt5==5.15.10
 PyYAML==6.0.2
 sip==6.10.0

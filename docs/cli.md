@@ -7,7 +7,7 @@ Launch `python3 gkflasher.py --protocol {canbus/kline} --interface {can0//dev/tt
 Add `--read` to the parameters. By default the output
 will be saved to `output_{address start}_to_{address stop}.bin`. You can use `--output {filename}` to override that
 
-You can use `--address_start` and `--address_stop` to only read a certain portion.
+You can use `--address-start` and `--address-stop` to only read a certain portion.
 
 Be aware that GKFlasher will always pad the output with 0xFF's to match the EEPROM size. For example, reading 16384 bytes from 0x090000 to 0x094000 (calibration zone) on 
 an 8mbit EEPROM will still result in a 1mb output file. 
@@ -19,7 +19,7 @@ and the calibration version of the file you're trying to flash before asking you
 
 You don't need to flash the whole bin at once. You can also use `--flash-calibration {filename}` and `--flash-program {filename}`
 
-You can use `--address_start` and `--address_stop` to only overwrite a certain portion. Be aware that input file offsets must match with intended EEPROM offset. 
+You can use `--address-start` and `--address-stop` to only overwrite a certain portion. Be aware that input file offsets must match with intended EEPROM offset.
 For example, if you want to flash only the calibration zone (0x090000 - 0x094000 on 8mbit eeprom) the calibration zone must be located at 0x090000 - 0x094000 in the input file.
 This behaviour is followed by default by GKFlasher's --read command.
 
@@ -34,17 +34,18 @@ This behaviour is followed by default by GKFlasher's --read command.
 `--desired-baudrate {baudrate identifier}` - See ecu_definitions.py for presets.
 When omitted, normal K-Line diagnostics identify the ECU at 10400 baud and
 automatically discover the fastest validated candidate (up to 750000 baud).
-Discovery compares repeated calibration reads; it uses no firmware-version lookup
+Discovery compares an 8-byte calibration sample at each candidate rate with the
+10400-baud baseline; it uses no firmware-version lookup
 or firmware patches. Explicit selectors bypass discovery; use `0x01` to stay at
 10400 baud. The GUI's default `Desired Baudrate (automatic)` uses the same path
 and displays the selected rate. CAN remains fixed at its configured bitrate;
 MTOS/RSW automatically qualify their RAM-loader link independently of KWP.
 BSL has its own Automatic selection. Explicit numeric selections bypass discovery.
 
-Discovery keeps default diagnostic timing during probes, restores 10400 baud
-after a failed handoff, and stops if recovery fails. An unresponsive handoff can
-require six seconds of silence. If calibration reads are denied, discovery keeps
-10400 baud. A short read qualification cannot guarantee every firmware's write
+Discovery tests candidates from fastest to slowest with short response timeouts,
+without an overall time budget or waiting for session expiry. It restores
+10400 baud after a failed handoff and stops if recovery fails. If calibration
+reads are denied, discovery keeps 10400 baud. A short read qualification cannot guarantee every firmware's write
 reliability; an explicit lower selector remains available for such firmware.
 
 Selector `0x06` sends a custom baudrate supplied by `--session-baudrate`.
@@ -77,7 +78,7 @@ python gkflasher.py --protocol kline --interface COM69 --desired-baudrate 0x05 -
 python gkflasher.py --protocol kline --interface COM69 --desired-baudrate 0x06 --session-baudrate 32609 --read-calibration
 ```
 
- Note: `0x06` is currently a CLI option; it is not a fixed-rate entry in the GUI dropdown.
+The GUI also offers 750000 baud, using custom selector `0x06`.
 
 `-i --interface {interface}` - for example `/dev/ttyUSB0` or `COM3` (K-Line), `can0` (SocketCAN), `pcan:PCAN_USBBUS1` or `cansub:aabbccdd-usb.local@1` (python-can interface:channel) or `j2534:openport` (J2534 adapter, K-Line and CAN; `j2534` for the first installed one). If the interface isn't found, GKFlasher lists the available ones to choose from
 
@@ -101,22 +102,22 @@ python gkflasher.py --protocol kline --interface COM69 --desired-baudrate 0x06 -
 
 `--flash-program {input filename}`
 
-`-s --address_start {offset}` - Offset to start reading/flashing from 
+`-s --address-start {offset}` - Offset to start reading/flashing from
 
-`-e --address_stop {offset}` - Offset to stop reading/flashing at
+`-e --address-stop {offset}` - Offset to stop reading/flashing at
 
 `--bin-to-sie {input filename}` - Convert BIN to SIE for (Chip-off) Flashing
 
 `--sie-to-bin {input filename}` - Convert SIE to BIN after (Chip-off) Flashing
 
-`--bsl` - Bootstrap loader, with the ECU in boot mode: read/write the whole external flash (boot sectors included) or read the internal ROM, on the K-line interface. See [docs/bsl.md](docs/bsl.md). Use with `--bsl-mode {hwinfo,read,readint,write}`, `--bsl-image {file}`, `--bsl-baudrate`, `--bsl-driver {auto,i4,v6}`.
+`--bsl` - Bootstrap loader, with the ECU in boot mode: read/write the whole external flash (boot sectors included) or read the internal ROM, on the K-line interface. See [docs/bsl.md](bsl.md). Use with `--bsl-mode {hwinfo,read,readint,write}`, `--bsl-image {file}`, `--bsl-baudrate`, `--bsl-driver {auto,i4,v6}`.
 
 BSL defaults to automatic discovery: it connects at the 57600-baud entry rate,
 then qualifies the fastest supported candidate up to 750k baud.
 
 See the BSL wiring instructions before connecting an adapter to the board.
 
-`--mtos` - Mini Test Operating System - upload and execute a small routine in ECU RAM. See [docs/mtos.md](docs/mtos.md). Use with `--mtos-key`, `--mtos-mode {hello,dump,payload,loader,probe,read,read-calibration,flash-calibration,fullflash}`, and `--mtos-payload {file}` for write/payload modes.
+`--mtos` - Mini Test Operating System - upload and execute a small routine in ECU RAM. See [docs/mtos.md](mtos.md). Use with `--mtos-key`, `--mtos-mode {hello,dump,payload,loader,probe,read,read-calibration,flash-calibration,fullflash}`, and `--mtos-payload {file}` for write/payload modes.
 
 K-Line MTOS starts at 10400 baud, then uses Desired Baudrate for RAM transfers
 (automatic discovery by default). Select 750000 in the GUI, or pass `--desired-baudrate 0x06`
@@ -161,7 +162,7 @@ python gkflasher.py --protocol kline --interface COM69 --rsw-cal firmware.bin --
 K-Line runs the actual native RSW command/erase/program/checksum routines from
 RAM. MTOS supplies only the RAM bootstrap and the existing kernel UART RPC;
 it does not use the MTOS flash programming backend. No persistent firmware
-patch or RSW flash installation is needed. See [RSW details](docs/rsw.md).
+patch or RSW flash installation is needed. See [RSW details](rsw.md).
 K-Line virginization is unavailable: the bundled native RSW sector table does
 not define that erase region.
 

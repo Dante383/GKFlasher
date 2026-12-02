@@ -2,8 +2,9 @@ import time
 from gkbus.channel import CanChannel, KLineChannel
 from gkbus.transport import CcpOverCanTransport
 from gkbus.protocol import ccp
+from gkbus.exceptions import TimeoutException
 from ..progress import Progress, transfer_summary
-from ..kernel import load_asset
+from ..kernel import KernelError, load_asset
 from ..memory import dynamic_find_end
 
 # ==========================================================
@@ -351,31 +352,33 @@ def extract_bin_region(
 # FINALIZE
 # ==========================================================
 
-def finalize():
-
-    transport.set_timeout(3)
-
+def verify(log_callback=None, progress_callback=None):
+    log('[*] Verifying eeprom...', log_callback)
+    if progress_callback:
+        progress_callback.emit((0, 0, 1))
     try:
+        ccp_client.execute(ccp.commands.ActionService(0xC310))
+        status = ccp_client.execute(ccp.commands.DataUpload(1)).get_data()[0]
+        if status:
+            raise KernelError('Native RSW checksum validation failed: 0x{:02X}'.format(status))
+        log('[+] Native RSW checksums verified', log_callback)
+    finally:
+        if progress_callback:
+            progress_callback.emit((0, 0, 0))
 
-        ccp_client.execute(
-            ccp.commands.ActionService(0xC310)
-        )
 
-    except:
-        pass
-
+def finalize(log_callback=None, progress_callback=None):
+    # Native validation checks boot/program as well as calibration. Wait for its
+    # actual result instead of timing out and sending reset while it is busy.
+    transport.set_timeout(30)
+    verify(log_callback, progress_callback)
     transport.set_timeout(1)
-
-    time.sleep(3)
-
     try:
-
-        ccp_client.execute(
-            ccp.commands.ActionService(0xC311)
-        )
-
-    except:
+        ccp_client.execute(ccp.commands.ActionService(0xC311))
+    except TimeoutException:
+        # A reset may complete before its acknowledgement reaches the host.
         pass
+    log('[*] ECU reset', log_callback)
 
 # ==========================================================
 # HANDLER
@@ -409,7 +412,8 @@ def rsw_handler(ecu, mode, bin_file, progress_callback=None, log_callback=None, 
     flash_rsw(load_asset(RSW_ASSET), progress_callback=progress_callback, log_callback=log_callback)
     log_running(channel, log_callback)
     _flash_regions(mode, regions, progress_callback, log_callback)
-    finalize()
+    finalize(log_callback=log_callback, progress_callback=progress_callback)
+    log('[*] Done!', log_callback)
 
 
 def _region_payloads(ecu, mode, image, log_callback=None):

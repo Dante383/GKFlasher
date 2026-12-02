@@ -17,7 +17,7 @@ from .lzss import CompressedFlash, RamCodec, BSL_LAYOUT
 from .kernel import (
 	ACK, CHIPS, DONE, DRIVER_I4, DRIVER_V6, DRIVERS, FLASH_READ_BASE,
 	KERNEL_ASSET, KERNEL_STARTED, VERIFY_FAILED, Flash, Kernel, KernelError, KernelLink, Progress, enter,
-	identification, load_asset, log, read_flash, run_session, save, write_flash,
+	identification, load_asset, log, read_block_size, read_flash, run_session, save, write_flash,
 )
 from .ecu import calibration_identification
 
@@ -30,6 +30,7 @@ LOADER_STARTED = 0x01
 
 DEFAULT_BAUDRATE = 750000
 BAUDRATES = (750000, 57600, 38400, 19200, 9600)
+BSL_READ_BLOCK_SIZE = 0x2000
 FAST_PROGRAM_THRESHOLD = 57600
 FAST_PROGRAM_BUFFER = 0xE000
 FAST_PROGRAM_BLOCK = 0x800
@@ -115,7 +116,7 @@ def bootstrap (kernel: Kernel, initial_reply=None) -> str | None:
 	else:
 		reply = initial_reply
 	if not reply:
-		kernel.log('[*] No answer, looking for a kernel left in the middle of a command (up to 20 s)')
+		kernel.log('[*] No answer, checking for a running kernel')
 		return _find_kernel(kernel)
 	if link.drain(quiet=0.02 if link._serial else 0.2):
 		kernel.log('[*] More than the boot ROM would say, looking for a kernel left running')
@@ -159,7 +160,7 @@ def _expect_started (link: KernelLink, code: int, what: str) -> None:
 
 
 def _find_kernel (kernel: Kernel) -> None:
-	if not kernel.resync():
+	if not kernel.resync(timeout=2.0):
 		raise KernelError('No answer at {} baud. Switch the ECU off, then on in boot mode (BSL pin), and try again. '
 			'A kernel left running only answers at the baudrate it was started at'.format(kernel.baudrate))
 	kernel.log('[*] Kernel already running')
@@ -171,6 +172,8 @@ def configure (kernel: Kernel, internal_rom: bool = False) -> None:
 	The bus the way the firmware would set it up: the flash on CS0, its write strobe on
 	CS1. Or the internal ROM mapped in instead
 	'''
+	# BSL streams reads directly; the 512-byte programming buffer is not a limit.
+	kernel.block_size = read_block_size(kernel.baudrate, BSL_READ_BLOCK_SIZE)
 	if internal_rom:
 		registers = (('SYSCON', SYSCON, SYSCON_INTERNAL_ROM),)
 	else:
@@ -322,6 +325,7 @@ def bsl_handler (channel, mode: str, image_filename: str | None = None, output_f
 			log('[!] {}'.format(e), log_callback)
 			return False
 
+		kernel.block_size = read_block_size(kernel.baudrate, BSL_READ_BLOCK_SIZE)
 		stamp = time.strftime('%Y%m%d_%H%M%S')
 		if mode == 'hwinfo':
 			job = lambda kernel: hwinfo(kernel, cpu, driver)

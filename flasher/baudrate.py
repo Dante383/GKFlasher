@@ -1,18 +1,15 @@
 """Read-only SIMK K-Line baud discovery, independent of firmware identifiers."""
-import time
-
 from gkbus.protocol import kwp2000
 
+from ecu_definitions import BAUDRATES, BAUDRATE_ALTERNATIVES
 from .ecu import DesiredBaudrate, enable_security_access
+from .memory import FAST_KWP_ADDRESS, FAST_KWP_MARKER
+
+RESPONSE_TIMEOUT = 0.08
 
 
 def _discover_baudrate(ecu, log):
-    """Select the fastest validated candidate from an unlocked 10400-baud session.
-
-    Keep default ECU timing until discovery finishes: failed handoffs must expire
-    after the normal inactivity window, rather than the negotiated long timeout.
-    No programming, reset or firmware-specific memory access is used.
-    """
+    """Check candidates from fastest to slowest; retain only a matching read."""
     bus = ecu.bus
     channel = bus.transport.channel
     session = kwp2000.enums.DiagnosticSession.FLASH_REPROGRAMMING
@@ -20,40 +17,40 @@ def _discover_baudrate(ecu, log):
     if channel.get_baudrate() != startup.baudrate:
         raise ValueError('Automatic baud discovery requires a 10400-baud session')
     address = ecu.get_region('calibration').read.address + 0x10
+    confirmed_rate = startup.baudrate
+
+    def execute(command):
+        return bus.execute(command, timeout=RESPONSE_TIMEOUT)
 
     def read_sample():
-        data = bytearray()
-        for offset in range(0, 1024, 254):
-            command = kwp2000.commands.ReadMemoryByAddress(address + offset, min(254, 1024 - offset))
-            # Retries are disabled by default: a recovered timeout must not qualify a baudrate.
-            part = bytes(bus.execute(command).get_data())
-            if len(part) != min(254, 1024 - offset):
-                raise ValueError('Incomplete baud discovery read')
-            data.extend(part)
-        return bytes(data)
+        nonlocal confirmed_rate
+        command = kwp2000.commands.ReadMemoryByAddress(address, 8)
+        try:
+            response = execute(command)
+        except kwp2000.Kwp2000NegativeResponseException as exc:
+            # A valid refusal also establishes which UART rate answered.
+            confirmed_rate = channel.get_baudrate()
+            if exc.status.identifier != 0x33:
+                raise
+            # A session change can revoke access. Discovery must not wait out a
+            # security delay; normal connection setup retains its usual policy.
+            enable_security_access(bus, timeout=0)
+            response = execute(command)
+        confirmed_rate = channel.get_baudrate()
+        data = bytes(response.get_data())
+        if len(data) != 8:
+            raise ValueError('Incomplete baud discovery read')
+        return data
 
     def restore_startup():
-        try:
-            # Retain the diagnostic connection between probes. StopCommunication
-            # followed by immediate fast init causes a delay on stock CA663056.
-            bus.execute(kwp2000.commands.StartDiagnosticSession(kwp2000.enums.DiagnosticSession.DEFAULT))
-            channel.set_baudrate(10400)
-            channel.reset_buffers()
-            bus.execute(kwp2000.commands.StartDiagnosticSession(session))
-            enable_security_access(bus)
-            if read_sample() != baseline:
-                raise ValueError('Startup read differs after baud discovery')
-            return
-        except (IOError, ValueError):
-            log('[*] Waiting for the diagnostic session to expire')
-        # No traffic during recovery: repeated requests can keep the old session alive.
-        time.sleep(6)
+        # Recover from the last rate that actually answered, without a new fast
+        # init or waiting for the ECU's inactivity timer.
+        channel.set_baudrate(confirmed_rate)
+        channel.reset_buffers()
+        execute(kwp2000.commands.StartDiagnosticSession(kwp2000.enums.DiagnosticSession.DEFAULT))
         channel.set_baudrate(10400)
         channel.reset_buffers()
-        bus.init(kwp2000.commands.StartCommunication())
-        bus._stop_keepalive()
-        bus.execute(kwp2000.commands.StartDiagnosticSession(session))
-        enable_security_access(bus)
+        execute(kwp2000.commands.StartDiagnosticSession(session))
         if read_sample() != baseline:
             raise RuntimeError('Could not restore startup communication after baud discovery')
 
@@ -66,27 +63,48 @@ def _discover_baudrate(ecu, log):
         log('[!] Baud discovery unavailable: {}. Keeping 10400 baud.'.format(exc))
         return startup
 
-    # Generic selector/rate candidates, not a firmware lookup. The same selector
-    # can produce different physical rates on different UART clock configurations.
-    candidates = ((6, (750000,)), (5, (125000, 107143)),
-                  (4, (57692,)), (3, (39474, 37500)), (2, (19231,)))
+    candidates = [
+        (selector, (rate, *BAUDRATE_ALTERNATIVES.get(selector, ())))
+        for selector, rate in sorted(BAUDRATES.items(), reverse=True)
+        if rate > startup.baudrate
+    ]
+    # Stock custom-rate parsers can accept selector 6 but apply another rate.
+    # Only try it when the firmware advertises the corrected high-speed handler.
+    try:
+        marker = execute(kwp2000.commands.ReadMemoryByAddress(
+            FAST_KWP_ADDRESS, len(FAST_KWP_MARKER))).get_data()
+        if bytes(marker) == FAST_KWP_MARKER:
+            candidates.insert(0, (0x06, (750000,)))
+    except (IOError, kwp2000.Kwp2000NegativeResponseException):
+        pass
     for selector, rates in candidates:
         handoff_accepted = False
         try:
             requested = DesiredBaudrate(selector, rates[0])
-            bus.execute(requested.session_command(session))
+            execute(requested.session_command(session))
             handoff_accepted = True
+            try:
+                # Some V6 firmware echoes the selector without changing speed.
+                # Prove that before touching the adapter's UART configuration.
+                if read_sample() == baseline:
+                    continue
+                raise ValueError('Calibration differs at startup baudrate')
+            except kwp2000.Kwp2000NegativeResponseException:
+                # The ECU answered at startup speed, even though memory access
+                # failed. Do not mistake that for a completed baud handoff.
+                raise
+            except IOError:
+                pass
             for rate in rates:
                 channel.set_baudrate(rate)
                 channel.reset_buffers()
                 try:
-                    bus.execute(kwp2000.commands.TesterPresent(kwp2000.enums.ResponseType.REQUIRED))
+                    sample = read_sample()
                 except IOError:
                     continue
-                enable_security_access(bus)
-                if any(read_sample() != baseline for _ in range(2)):
+                if sample != baseline:
                     raise ValueError('Calibration differs at candidate baudrate')
-                log('[+] Automatically selected {} baud'.format(rate))
+                log('[*] Automatically selected {} baud'.format(rate))
                 # Retain the rate actually proven on the wire, including when a
                 # preset's nominal rate differs from its physical UART divider.
                 return DesiredBaudrate(selector, rate)
@@ -98,17 +116,22 @@ def _discover_baudrate(ecu, log):
         except (IOError, ValueError):
             pass
         restore_startup()
-    log('[+] Automatically selected 10400 baud')
+    log('[*] Automatically selected 10400 baud')
     return startup
 
 
 def discover_baudrate(ecu, log=print):
-    """Pause keepalive for baud handoffs; resume only after a proven session."""
+    """Try candidates with short response waits; resume keepalive only on a proven link."""
     bus = ecu.bus
+    original_timeout = bus.transport.timeout
     thread = getattr(bus, '_keepalive_thread', None)
     restart_keepalive = thread is not None and thread.is_alive()
     bus._stop_keepalive()
-    selected = _discover_baudrate(ecu, log)
+    try:
+        bus.transport.set_timeout(RESPONSE_TIMEOUT)
+        selected = _discover_baudrate(ecu, log)
+    finally:
+        bus.transport.set_timeout(original_timeout)
     if restart_keepalive:
         bus._start_keepalive()
     return selected

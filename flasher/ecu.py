@@ -69,8 +69,8 @@ def request_security_seed (bus: kwp2000.Kwp2000Protocol, access_level: int = 1, 
 				waiting = True
 			time.sleep(0.5)
 
-def enable_security_access (bus: kwp2000.Kwp2000Protocol):
-	seed = request_security_seed(bus)
+def enable_security_access (bus: kwp2000.Kwp2000Protocol, timeout: float = 30.0):
+	seed = request_security_seed(bus, timeout=timeout)
 
 	if (sum(seed) == 0):
 		logging.info('ECU returned seed=0. Either it\'s unlocked, or previous diagnostics session was still active')
@@ -321,6 +321,8 @@ class ECU:
 			self._security_access_hyundai()
 		elif access_level == AccessLevel.SIEMENS_0xFD:
 			if not self._security_access_siemens():
+				# Returning to the flash session clears the normal read unlock.
+				self._security_access_hyundai()
 				return False
 		
 		self.access_level = access_level
@@ -334,7 +336,7 @@ class ECU:
 		description = self.read_memory_by_address(offset=self.get_region('calibration').read.address+0x40, size=8)
 		return ''.join([chr(x) for x in list(description)])
 
-	def read_memory_by_address (self, offset: int, size: int) -> bytes:
+	def read_memory_by_address (self, offset: int, size: int, retry_callback=None) -> bytes:
 		data = bytes()
 		channel = self.bus.transport.channel
 		timeout = None
@@ -348,7 +350,7 @@ class ECU:
 				kwp2000.commands.ReadMemoryByAddress(
 					offset=offset, 
 					size=size
-				), retries=2, timeout=timeout
+				), retries=2, timeout=timeout, retry_callback=retry_callback
 			)
 			data = response.get_data()
 			if response.frame.status != 0x63 or len(data) != size:
@@ -361,8 +363,8 @@ class ECU:
 				try:
 					one_at_a_time_amount = min(16, size)
 					for x in range(one_at_a_time_amount):
-						data += self.read_memory_by_address(offset+x, size=1)
-					data += self.read_memory_by_address(offset+one_at_a_time_amount, size=size-one_at_a_time_amount)
+						data += self.read_memory_by_address(offset+x, size=1, retry_callback=retry_callback)
+					data += self.read_memory_by_address(offset+one_at_a_time_amount, size=size-one_at_a_time_amount, retry_callback=retry_callback)
 				except kwp2000.Kwp2000NegativeResponseException as e:
 					raise e
 			else:
@@ -411,13 +413,31 @@ def calibration_identification(read, size: int, layout: ECU | None = None) -> st
 
 
 def identify_ecu (bus: kwp2000.Kwp2000Protocol) -> ECU:
-	for ecu_identifier in ECU_IDENTIFICATION_TABLE:
-		try:
-			result = bus.execute(kwp2000.commands.ReadMemoryByAddress(offset=ecu_identifier['offset'], size=len(ecu_identifier['expected'][0])), retries=2).get_data()
-		except kwp2000.Kwp2000NegativeResponseException:
-			continue
+	# Several layouts share an identification address. Read its longest signature
+	# once, then retain the table's matching order and compare each prefix.
+	sizes = {}
+	for identifier in ECU_IDENTIFICATION_TABLE:
+		offset = identifier['offset']
+		sizes[offset] = max(sizes.get(offset, 0), *(len(value) for value in identifier['expected']))
+	reads = {}
+	def read_identifier(offset, size):
+		key = (offset, size)
+		if key not in reads:
+			try:
+				data = bus.execute(kwp2000.commands.ReadMemoryByAddress(
+					offset=offset, size=size), retries=2).get_data()
+				reads[key] = data if len(data) == size else b''
+			except kwp2000.Kwp2000NegativeResponseException:
+				reads[key] = b''
+		return reads[key]
 
-		if result in ecu_identifier['expected']:
+	for ecu_identifier in ECU_IDENTIFICATION_TABLE:
+		offset = ecu_identifier['offset']
+		result = read_identifier(offset, sizes[offset])
+		if not result:
+			# Preserve ECUs that permit a short field but deny a wider read.
+			result = read_identifier(offset, len(ecu_identifier['expected'][0]))
+		if any(result[:len(expected)] == expected for expected in ecu_identifier['expected']):
 			ecu = ECU(**ecu_identifier['ecu'])
 			ecu.set_bus(bus)
 			return ecu

@@ -50,7 +50,7 @@ def cli_read_eeprom (ecu: ECU, eeprom_size: int, address_start: int = None, addr
 
 	started_at = time.monotonic()
 	with alive_bar(requested_size, unit='B') as bar:
-		fetched = read_memory(ecu, address_start=address_start, address_stop=address_stop, progress_callback=bar)
+		fetched = read_memory(ecu, address_start=address_start, address_stop=address_stop, progress_callback=bar, log_callback=print)
 
 	eeprom_start = ecu.calculate_bin_offset(address_start)
 	eeprom_end = eeprom_start + len(fetched)
@@ -385,7 +385,7 @@ def cli_choose_ecu ():
 	return ECU_IDENTIFICATION_TABLE[choice]
 
 def cli_identify_ecu (bus: kwp2000.Kwp2000Protocol):
-	print('[*] Trying to identify ECU automatically.. ')
+	print('[*] Trying to identify ECU')
 	
 	try:
 		ecu = identify_ecu(bus)
@@ -446,7 +446,11 @@ def main(bus: kwp2000.Kwp2000Protocol, args):
 	if paced_timing is not None:
 		channel.default_timing = paced_timing
 		channel.set_timing(paced_timing)
-	if not automatic_baudrate:
+	if automatic_baudrate:
+		# Shorten startup security/identification traffic; session probes reset
+		# these timings, so discovery is followed by the normal negotiation below.
+		negotiate_timing(bus)
+	else:
 		print('[*] Set timing parameters to maximum')
 		if not negotiate_timing(bus):
 			print('[!] Not supported on this ECU!')

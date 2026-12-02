@@ -30,6 +30,11 @@ class CanKernelLink(KernelLink):
 		return self.channel.bitrate
 
 	@property
+	def read_block_size(self):
+		# CAN flow control bounds each burst; larger reads save command round trips.
+		return 0x1000
+
+	@property
 	def description(self):
 		return '{:g} Kbps CAN1'.format(self.rate / 1000)
 

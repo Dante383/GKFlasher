@@ -2,6 +2,8 @@
 import struct
 import time
 
+from gkbus.exceptions import ChannelNotSupportedException
+
 from .kernel import ACK, C_CALL, DONE, VERIFY_FAILED, Kernel, KernelLink, KernelError, read_block_size
 from .mtos.asm import _assemble
 
@@ -41,12 +43,31 @@ def _helper(kernel):
     return image
 
 
+def _measure_clock(kernel):
+    entry = _assemble('baud_probe').symbols['MeasureClock'].value
+    kernel._command(C_CALL, 'UART clock measurement')
+    kernel.link.send(entry.to_bytes(3, 'little') + bytes(16))
+    if kernel.link.read(1, 1) != b'\x55':
+        raise KernelError('UART clock measurement did not announce readiness')
+    kernel.link.send(bytes(8))
+    result = _reply(kernel)
+    if result[7]:
+        raise KernelError('Could not measure the RAM-loader clock')
+    # T3 measures eight nine-bit low pulses, excluding inter-byte adapter gaps.
+    clock = round(result[0] * 16 * kernel.link.rate / 72 / 1000000) * 1000000
+    if not 8000000 <= clock <= 50000000:
+        raise KernelError('Unexpected RAM-loader clock measurement')
+    kernel.uart_clock = clock / 32
+    kernel.log('[*] RAM-loader clock: {:.1f} MHz'.format(clock / 1000000))
+
+
 def _start(kernel, helper, rate, baseline, commit):
     # Boot-ROM sessions may use BRS=1; MTOS normally enters with BRS=0.
     # S0BG itself is not a reliable copy of the configured reload.
-    entry_clock = 500000 if kernel.read_word(0xFFB0) & 0x2000 else 750000
+    clock = kernel.uart_clock
+    entry_clock = clock * 2 / 3 if kernel.read_word(0xFFB0) & 0x2000 else clock
     kernel._command(C_CALL, 'UART baud probe')
-    registers = [round(750000 / rate) - 1, 0, int(commit), round(entry_clock / baseline) - 1, 0, 0, 0, 0]
+    registers = [round(clock / rate) - 1, 0, int(commit), round(entry_clock / baseline) - 1, 0, 0, 0, 0]
     kernel.link.send(helper.base.to_bytes(3, 'little') + struct.pack('<8H', *registers))
     kernel.link.channel.set_baudrate(rate)
     kernel.link.channel.reset_buffers()
@@ -93,18 +114,33 @@ def discover_loader_baudrate(kernel):
     channel, link = kernel.link.channel, kernel.link
     baseline = channel.get_baudrate()
     helper = _helper(kernel)
+    _measure_clock(kernel)
+    entry_clock = kernel.uart_clock * 2 / 3 if kernel.read_word(0xFFB0) & 0x2000 else kernel.uart_clock
+    baseline = round(entry_clock / max(1, round(entry_clock / baseline)))
     pattern = bytes(value ^ 0x55 for value in range(256))
 
     kernel.log('[*] Discovering RAM-loader baudrate')
-    for rate in LOADER_BAUDRATES:
+    rates = dict.fromkeys(round(kernel.uart_clock / max(1, round(kernel.uart_clock / rate)))
+                         for rate in LOADER_BAUDRATES)
+    for rate in rates:
         if rate < baseline:
             continue
+        # Some pass-thru adapters silently substitute their default rate.
+        # Qualify the adapter before asking the ECU to change its UART.
+        previous_rate = channel.get_baudrate()
+        try:
+            channel.set_baudrate(rate)
+        except ChannelNotSupportedException:
+            continue
+        finally:
+            channel.set_baudrate(previous_rate)
         _start(kernel, helper, rate, baseline, False)
         started = time.monotonic()
         received = b''
         interrupted = False
         try:
-            time.sleep(0.4)  # helper switches after the host has changed its UART
+            if link.read(1, 1) != b'\x55':
+                raise KernelError('UART baud probe did not announce readiness')
             link.send(pattern)
             received = link.read(len(pattern), 0.8)
         except (IOError, KernelError):
@@ -114,7 +150,7 @@ def discover_loader_baudrate(kernel):
         finally:
             # The trial restores its saved UART independently of host reception.
             if received != pattern or interrupted:
-                time.sleep(max(0, 2 - (time.monotonic() - started)))
+                time.sleep(max(0, 3 - (time.monotonic() - started)))
             channel.set_baudrate(baseline)
             channel.reset_buffers()
         result = _finish_trial(kernel)

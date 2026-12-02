@@ -57,6 +57,10 @@ kernel and flash driver as K-Line MTOS. CAN `hello` checks the kernel; `dump`,
 kernel. CAN reads retain its block checksums. Arbitrary `payload`/`loader` files
 currently require K-Line.
 
+CAN reads use 4 KiB blocks with flow-controlled bursts and a checksum per block.
+Response boundaries are explicit;
+a payload byte equal to the kernel completion byte does not end a CAN packet.
+
 CAN bitrate remains 500000 bit/s by default; it does not use a UART baud selector.
 PCAN and SLCAN have passed calibration read/write/readback trials on the
 OpenGK bench. Transfer windows are bounded to each adapter's receive capacity.

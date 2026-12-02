@@ -1,5 +1,5 @@
-/* Bundled fonts avoid platform-dependent substitutions. */
-QWidget { font-family: "DejaVu Sans"; }
+/* Native Windows font defaults; other platforms use their system fonts. */
+QWidget { font-family: "MS Shell Dlg 2"; }
 
 /* General Styling */
 QMainWindow {
@@ -15,22 +15,6 @@ QToolTip {
     font-size: 12px;
 }
 
-QCheckBox::indicator {
-    width: 12px;
-    height: 12px;
-    border: 1px solid #8294a3;
-    border-radius: 2px;
-    background-color: #ecf0f1;
-}
-
-QCheckBox::indicator:checked {
-    image: url("assets/checkmark.svg");
-}
-
-QCheckBox::indicator:disabled {
-    background-color: #b7c2c9;
-}
-
 /* Buttons */
 QPushButton {
     background-color: #206999; /* Blue button */
@@ -38,7 +22,7 @@ QPushButton {
     border-radius: 8px;       /* Rounded corners */
     padding: 1px 1px;
     border: none;
-    font-family: "DejaVu Sans";
+    font-family: "MS Shell Dlg 2";
     font-size: 11px;
 }
 QPushButton:hover {
@@ -56,7 +40,7 @@ QComboBox QAbstractItemView {
 QComboBox {
     combobox-popup: 0; /* Open below the control, leaving its arrow visible. */
     border: 1px solid #658396;
-    font-family: "DejaVu Sans";
+    font-family: "MS Shell Dlg 2";
     font-size: 11px;
     padding: 4px;
 }
@@ -103,7 +87,7 @@ QProgressBar::chunk {
 #logOutput {
     background-color: #2c3e50;
     color: #ecf0f1;
-    font-family: "DejaVu Sans Mono";
+    font-family: "Consolas";
     font-size: 12px;
     border-radius: 5px;
     border: 1px solid #34495e;
@@ -113,7 +97,7 @@ QProgressBar::chunk {
 #bslOutput {
     background-color: #2c3e50;
     color: #ecf0f1;
-    font-family: "DejaVu Sans Mono";
+    font-family: "Consolas";
     font-size: 12px;
     border-radius: 5px;
     border: 1px solid #34495e;
@@ -143,7 +127,7 @@ QTabBar::tab {
     border: 1px solid #2c3e50;
     border-top-left-radius: 5px;
     border-top-right-radius: 5px;
-    font-family: "DejaVu Sans";
+    font-family: "MS Shell Dlg 2";
     font-size: 11px;
 }
 
@@ -264,7 +248,7 @@ QInputDialog {
 /* QLabel Styling (for dialog text) */
 QInputDialog QLabel {
     color: #ecf0f1; /* Ensure label text is readable */
-    font-family: "DejaVu Sans";
+    font-family: "MS Shell Dlg 2";
 }
 
 /* QLineEdit Styling (for input field) */
@@ -274,7 +258,7 @@ QInputDialog QLineEdit {
     border: 1px solid #2ecc71; /* Green border */
     border-radius: 5px; /* Rounded corners */
     padding: 4px;
-    font-family: "DejaVu Sans Mono"; /* Monospace font for PIN input */
+    font-family: "Consolas"; /* Monospace font for PIN input */
     font-size: 15px; /* Slightly larger font size */
 }
 
@@ -305,7 +289,7 @@ QInputDialog QPushButton:pressed {
 /* Line-Swap Converter Label on Checksum Tab */
 #lineSwapLabel {
     color: #ecf0f1;
-    font-family: "DejaVu Sans Mono";
+    font-family: "Consolas";
     font-size: 12px;
     border: none;
     qproperty-alignment: 'AlignCenter';
@@ -321,7 +305,7 @@ QInputDialog QPushButton:pressed {
 /* Vin-to-Pin Converter Label on Immo Tab */
 #vinToPinLabel {
     color: #ecf0f1;
-    font-family: "DejaVu Sans Mono";
+    font-family: "Consolas";
     font-size: 12px;
     border: none;
     qproperty-alignment: 'AlignCenter';

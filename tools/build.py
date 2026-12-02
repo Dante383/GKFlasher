@@ -53,7 +53,8 @@ def build():
     startup = assemble('can_stage2', 'assets/mtos', 0xE000, CAN_INIT=symbols['CanInit'].value)
     can_kernel = assemble('simk4x_kernel_can', 'assets/kernel', 0xE000 + len(startup),
                           KERNEL_BASE=0xE000 + len(startup),
-                          CAN_TX=symbols['CanTx'].value, CAN_RX=symbols['CanRx'].value)
+                          CAN_TX=symbols['CanTx'].value, CAN_RX=symbols['CanRx'].value,
+                          CAN_FLUSH=symbols['CanFlush'].value)
     stage2 = startup + can_kernel
     if len(stage2) > 0x200 or len(can_io) > 0x400:
         raise ValueError('MTOS CAN kernel exceeds its RAM allocation')

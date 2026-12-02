@@ -284,6 +284,12 @@ BAUDRATES = {
 	0x05: 125000
 }
 
+# Other physical UART rates observed for the same preset selectors.
+BAUDRATE_ALTERNATIVES = {
+	0x03: (37500,),
+	0x05: (107143,),
+}
+
 class ReprogrammingStatus(WordBitfield):
 	class bits(ctypes.LittleEndianStructure):
 		_fields_ = [

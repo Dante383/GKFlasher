@@ -132,11 +132,11 @@ def xor_checksum (data: bytes) -> int:
 	return checksum
 
 
-def read_block_size (baudrate: int) -> int:
+def read_block_size (baudrate: int, maximum: int = PROGRAM_BLOCK) -> int:
 	'''
-	Largest power of two block, up to 0x200, the kernel sends within REPLY_BUDGET
+	Largest allowed power-of-two block the kernel sends within REPLY_BUDGET
 	'''
-	size = PROGRAM_BLOCK
+	size = maximum
 	while size > 0x10 and (size + 1) * 10 / baudrate > REPLY_BUDGET:
 		size //= 2
 	return size
@@ -214,6 +214,10 @@ class KernelLink:
 	@property
 	def description(self):
 		return '{} baud'.format(self.rate)
+
+	@property
+	def read_block_size(self):
+		return read_block_size(self.rate)
 
 	def synchronize(self):
 		'''Transport-level recovery, when the link has its own framing.'''
@@ -312,7 +316,7 @@ class Kernel:
 		self.log_callback = log_callback
 		self.progress_callback = progress_callback
 		self.baudrate = link.rate
-		self.block_size = read_block_size(self.baudrate)
+		self.block_size = link.read_block_size
 		if link.burst_limit is not None:
 			# A reply includes one checksum byte; keep it inside the same FIFO budget.
 			while self.block_size + 1 > link.burst_limit:
@@ -438,7 +442,7 @@ class Kernel:
 		self._done('SOFTWARE_RESET')
 		self.ecu_reset = True
 
-	def resync (self) -> bool:
+	def resync (self, timeout: float | None = None) -> bool:
 		'''
 		Back to the kernel's command loop from wherever an exchange broke off.
 
@@ -452,16 +456,24 @@ class Kernel:
 		into anything but 0x00 on the kernel's end.
 
 		Not covered: a CALL that got part of its address (bytes lost on the line)
+
+		:param timeout: optional recovery limit for startup checks. Normal transfer
+			recovery keeps the complete block-filling procedure when omitted.
 		'''
+		deadline = time.monotonic() + timeout if timeout is not None else None
 		self.link.synchronize()
-		self.link.drain(quiet=1.0, limit=20.0)
+		self.link.drain(quiet=min(1.0, timeout) if timeout is not None else 1.0,
+			limit=min(20.0, timeout) if timeout is not None else 20.0)
 		filler = RESYNC_PREFIX + b'\x00' * 29
 		sent = 0
 		while sent < PROGRAM_BLOCK + 0x40:
+			if deadline is not None and time.monotonic() >= deadline:
+				return False
 			burst = filler[sent:sent + 1] if sent < len(filler) else b'\x00' * 16
 			self.link.send(burst, check_echo=False)
 			sent += len(burst)
-			if not self.link.drain(quiet=0.3):
+			remaining = max(0, deadline - time.monotonic()) if deadline is not None else 3.0
+			if not self.link.drain(quiet=min(0.3, remaining), limit=remaining):
 				continue
 			self.link.send(b'\x00', check_echo=False)
 			if self.link.drain(quiet=0.3) == bytes([ACK]) and self.test_comm():

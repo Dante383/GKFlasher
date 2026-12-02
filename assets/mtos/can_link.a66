@@ -43,17 +43,28 @@ Append:
     MOVB [R1+#TX_BUFFER],RH0
     ADD R1,#1
     MOV TX_COUNT,R1
-    CMPB RH0,#0EAH
-    JMPA cc_NE,TxExit
-    MOV R5,#1
-    CALLA cc_UC,Flush
-TxExit:
     POP R5
     POP R4
     POP R3
     POP R2
     POP R1
     RET
+; Explicit response boundary for commands such as reset that never call CanRx.
+; Ordinary response tails are flushed by CanRx; EA inside data is just data.
+CanFlush:
+    PUSH R1
+    PUSH R2
+    PUSH R3
+    PUSH R4
+    PUSH R5
+    MOV R5,#1
+    CALLA cc_UC,Flush
+    POP R5
+    POP R4
+    POP R3
+    POP R2
+    POP R1
+    RETS
 ; Kernel RX byte returned in RL0.
 CanRx:
     PUSH R1
@@ -156,6 +167,9 @@ SyncReply:
     MOV R1,#06795H
     MOV 0EE10H,R1
     CALLA cc_UC,WaitTx
+    ; Control already released RX before replying. Do not clear a new command
+    ; that the host may have sent immediately after receiving the sync reply.
+    JMPA cc_UC,RxWait
 Discard:
     MOV R1,#05595H
     MOV 0EE20H,R1
