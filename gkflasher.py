@@ -158,6 +158,16 @@ def cli_clear_adaptive_values (ecu):
 	ecu.clear_adaptive_values()
 	print('Done! Turn off ignition for 10 seconds to apply changes.')
 
+def cli_reset_transmission_configuration (ecu):
+	print('[*] Resetting transmission type configuration.. ', end='')
+	ecu.reset_transmission_configuration()
+	print('Done! Turn off ignition for 10 seconds to apply changes.')
+
+def cli_reset_tcs_configuration (ecu):
+	print('[*] Resetting TCS configuration.. ', end='')
+	ecu.reset_tcs_configuration()
+	print('Done! Turn off ignition for 10 seconds to apply changes.')
+
 def cli_read_dtcs (ecu):
 	print('[*] Reading diagnostic trouble codes')
 	ecu.bus.execute(ecu.get_desired_baudrate().session_command(kwp2000.enums.DiagnosticSession.DEFAULT))
@@ -207,6 +217,8 @@ def load_arguments ():
 	parser.add_argument('--bin-to-sie')
 	parser.add_argument('--sie-to-bin')	
 	parser.add_argument('--clear-adaptive-values', action='store_true')
+	parser.add_argument('--reset-transmission-configuration', action='store_true', help='Reset transmission type (A/T) version configuration')
+	parser.add_argument('--reset-tcs-configuration', action='store_true', help='Reset TCS version configuration')
 	parser.add_argument('-l', '--logger', action='store_true')
 	parser.add_argument('-o', '--output', help='Filename to save the EEPROM dump')
 	parser.add_argument('-s', '--address-start', help='Offset to start reading/flashing from.', type=lambda x: int(x,0))
@@ -524,6 +536,10 @@ def main(bus: kwp2000.Kwp2000Protocol, args):
 
 	if (args.clear_adaptive_values):
 		cli_clear_adaptive_values(ecu)
+	if (args.reset_transmission_configuration):
+		cli_reset_transmission_configuration(ecu)
+	if (args.reset_tcs_configuration):
+		cli_reset_tcs_configuration(ecu)
 
 	if (args.logger):
 		logger(ecu)

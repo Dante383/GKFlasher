@@ -243,6 +243,8 @@ class Ui(QtWidgets.QMainWindow):
 		self.flashingProgramBtn.clicked.connect(lambda: self.click_handler(self.flash_program))
 		self.flashingFullBtn.clicked.connect(lambda: self.click_handler(self.flash_full))
 		self.flashingClearAVBtn.clicked.connect(lambda: self.click_handler(self.clear_adaptive_values))
+		self.flashingResetTransmissionBtn.clicked.connect(lambda: self.click_handler(self.reset_transmission_configuration))
+		self.flashingResetTCSBtn.clicked.connect(lambda: self.click_handler(self.reset_tcs_configuration))
 
 		self.readingFileBtn.clicked.connect(self.handler_select_file_reading)
 		self.flashingFileBtn.clicked.connect(self.handler_select_file_flashing)
@@ -969,6 +971,30 @@ class Ui(QtWidgets.QMainWindow):
 
 		log_callback.emit('[*] Clearing adaptive values.. ')
 		ecu.clear_adaptive_values()
+		log_callback.emit('Done! Turn off ignition for 10 seconds to apply changes.')
+		self.disconnect_ecu(ecu)
+
+	def reset_transmission_configuration (self, progress_callback, log_callback):
+		ecu = self.initialize_ecu(log_callback)
+
+		if (ecu == False):
+			self._close_bus(log_callback)
+			return
+
+		log_callback.emit('[*] Resetting transmission type configuration.. ')
+		ecu.reset_transmission_configuration()
+		log_callback.emit('Done! Turn off ignition for 10 seconds to apply changes.')
+		self.disconnect_ecu(ecu)
+
+	def reset_tcs_configuration (self, progress_callback, log_callback):
+		ecu = self.initialize_ecu(log_callback)
+
+		if (ecu == False):
+			self._close_bus(log_callback)
+			return
+
+		log_callback.emit('[*] Resetting TCS configuration.. ')
+		ecu.reset_tcs_configuration()
 		log_callback.emit('Done! Turn off ignition for 10 seconds to apply changes.')
 		self.disconnect_ecu(ecu)
 

@@ -206,6 +206,32 @@
       <string>Clear adaptive values</string>
      </property>
     </widget>
+    <widget class="QPushButton" name="flashingResetTransmissionBtn">
+     <property name="geometry">
+      <rect>
+       <x>260</x>
+       <y>70</y>
+       <width>231</width>
+       <height>23</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>Reset transmission type configuration</string>
+     </property>
+    </widget>
+    <widget class="QPushButton" name="flashingResetTCSBtn">
+     <property name="geometry">
+      <rect>
+       <x>260</x>
+       <y>100</y>
+       <width>231</width>
+       <height>23</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>Reset TCS configuration</string>
+     </property>
+    </widget>
    </widget>
    <widget class="QWidget" name="tab_checksum">
     <attribute name="title">

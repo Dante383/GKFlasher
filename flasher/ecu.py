@@ -376,6 +376,19 @@ class ECU:
 		self.bus.execute(kwp2000.commands.InputOutputControlByLocalIdentifier(IOIdentifier.ADAPTIVE_VALUES.value, kwp2000.enums.InputOutputControlParameter.RESET_TO_DEFAULT))
 		self._restore_session()
 
+	def _reset_version_configuration (self, identifier: IOIdentifier) -> None:
+		self.bus.execute(self.desired_baudrate.session_command(kwp2000.enums.DiagnosticSession.DEFAULT))
+		try:
+			self.bus.execute(kwp2000.commands.InputOutputControlByLocalIdentifier(identifier.value, kwp2000.enums.InputOutputControlParameter.LONG_TERM_ADJUSTMENT, 0x00))
+		finally:
+			self._restore_session()
+
+	def reset_transmission_configuration (self) -> None:
+		self._reset_version_configuration(IOIdentifier.VERSION_CONFIGURATION_AUTOMATIC_TRANSAXLE)
+
+	def reset_tcs_configuration (self) -> None:
+		self._reset_version_configuration(IOIdentifier.VERSION_CONFIGURATION_TRACTION_CONTROL_SYSTEM)
+
 class ECUIdentificationException (Exception):
 	pass
 
