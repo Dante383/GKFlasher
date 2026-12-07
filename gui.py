@@ -45,7 +45,6 @@ def configure_appearance(app):
 		font.setPixelSize(11)
 		font.setHintingPreference(QFont.PreferFullHinting)
 		app.setFont(font)
-	app.setAttribute(Qt.AA_DontUseNativeDialogs, os.name != 'nt')
 	with open(os.path.join(root, 'flasher', 'gkflasher.qss'), encoding='utf-8') as stylesheet:
 		style = stylesheet.read()
 	if os.name != 'nt':
