@@ -190,6 +190,11 @@ def cli_read_dtcs (ecu):
 	for dtc, status in dtcs.items():
 		print('[*] DTC: P{} ({})'.format(f"{dtc:04x}", bin(status)))
 
+def cli_clear_dtcs (ecu):
+	print('[*] Clearing diagnostic trouble codes.. ', end='')
+	ecu.clear_dtcs()
+	print('Done!')
+
 def load_config (config_filename):
 	return yaml.safe_load(open('gkflasher.yml'))
 
@@ -212,6 +217,7 @@ def load_arguments ():
 	parser.add_argument('--read-calibration', action='store_true')
 	parser.add_argument('--read-program', action='store_true')
 	parser.add_argument('--read-dtcs', action='store_true')
+	parser.add_argument('--clear-dtcs', action='store_true', help='Clear diagnostic trouble codes')
 	parser.add_argument('--id', action='store_true')
 	parser.add_argument('--correct-checksum')
 	parser.add_argument('--bin-to-sie')
@@ -536,6 +542,8 @@ def main(bus: kwp2000.Kwp2000Protocol, args):
 
 	if (args.clear_adaptive_values):
 		cli_clear_adaptive_values(ecu)
+	if (args.clear_dtcs):
+		cli_clear_dtcs(ecu)
 	if (args.reset_transmission_configuration):
 		cli_reset_transmission_configuration(ecu)
 	if (args.reset_tcs_configuration):

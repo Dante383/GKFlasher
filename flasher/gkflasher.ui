@@ -232,6 +232,19 @@
       <string>Reset TCS configuration</string>
      </property>
     </widget>
+    <widget class="QPushButton" name="flashingClearDtcsBtn">
+     <property name="geometry">
+      <rect>
+       <x>510</x>
+       <y>40</y>
+       <width>251</width>
+       <height>23</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>Clear DTCs</string>
+     </property>
+    </widget>
    </widget>
    <widget class="QWidget" name="tab_checksum">
     <attribute name="title">

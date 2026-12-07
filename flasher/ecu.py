@@ -376,6 +376,13 @@ class ECU:
 		self.bus.execute(kwp2000.commands.InputOutputControlByLocalIdentifier(IOIdentifier.ADAPTIVE_VALUES.value, kwp2000.enums.InputOutputControlParameter.RESET_TO_DEFAULT))
 		self._restore_session()
 
+	def clear_dtcs (self, group: kwp2000.enums.DtcGroup = kwp2000.enums.DtcGroup.POWERTRAIN) -> None:
+		self.bus.execute(self.desired_baudrate.session_command(kwp2000.enums.DiagnosticSession.DEFAULT))
+		try:
+			self.bus.execute(kwp2000.commands.ClearDiagnosticInformation().set_data(group.value.to_bytes(2, 'big')))
+		finally:
+			self._restore_session()
+
 	def _reset_version_configuration (self, identifier: IOIdentifier) -> None:
 		self.bus.execute(self.desired_baudrate.session_command(kwp2000.enums.DiagnosticSession.DEFAULT))
 		try:
