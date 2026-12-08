@@ -6,9 +6,9 @@ from concurrent.futures import Future
 
 import plyer
 from PyQt5 import QtWidgets, uic
-from PyQt5.QtGui import QFont, QFontDatabase
+from PyQt5.QtGui import QFont, QFontDatabase, QPainter, QColor
 from PyQt5.QtWidgets import QFileDialog, QMessageBox
-from PyQt5.QtCore import Qt, QThreadPool, QObject, pyqtSignal, QRunnable, pyqtSlot, QTimer, QThread
+from PyQt5.QtCore import Qt, QThreadPool, QObject, pyqtSignal, QRunnable, pyqtSlot, QTimer, QThread, QEvent, QRectF
 from plyer import notification
 import gkbus, yaml, traceback, logging
 from gkbus.device import Bus, DeviceABC, discover
@@ -139,6 +139,44 @@ class InterfaceDiscoveryWorker(QRunnable):
     def run(self):
         self.signals.result.emit(discover({Bus.KLINE, Bus.CANBUS}))
 
+class ManifoldWarningBackground(QObject):
+	'''Paints a "DANGER TO MANIFOLD" warning behind the log text while the MTOS tab is active.'''
+
+	def __init__ (self, log_output, tab_widget, mtos_tab):
+		super().__init__(log_output)
+		self.viewport = log_output.viewport()
+		self.tab_widget = tab_widget
+		self.mtos_tab = mtos_tab
+		self.viewport.installEventFilter(self)
+		tab_widget.currentChanged.connect(lambda _: self.viewport.update())
+
+	def eventFilter (self, obj, event):
+		if obj is self.viewport and event.type() == QEvent.Paint and self.tab_widget.currentWidget() is self.mtos_tab:
+			self.paint()
+		return False
+
+	def paint (self):
+		rect = QRectF(self.viewport.rect())
+		painter = QPainter(self.viewport)
+		painter.setRenderHint(QPainter.Antialiasing)
+		painter.setRenderHint(QPainter.TextAntialiasing)
+
+		painter.fillRect(rect, QColor(10, 0, 0))
+		red = QColor(255, 30, 20, 45)
+
+		font = QFont('Arial Black')
+		font.setBold(True)
+		font.setPixelSize(max(16, int(rect.width() / 9)))
+		painter.setFont(font)
+		painter.setPen(red)
+		painter.drawText(rect.adjusted(0, 0, 0, -rect.height() / 2 + 10), Qt.AlignHCenter | Qt.AlignBottom, 'WARNING!!!')
+
+		font.setPixelSize(max(12, int(rect.width() / 15)))
+		painter.setFont(font)
+		painter.drawText(rect.adjusted(0, rect.height() / 2 + 10, 0, 0), Qt.AlignHCenter | Qt.AlignTop, 'DANGER TO MANIFOLD')
+		painter.end()
+
+
 class Ui(QtWidgets.QMainWindow):
 	VALIDATION_INTERVAL = 180 # Validation routine animation tick, in milliseconds.
 	ERASE_INTERVAL = 20 # Erase routine animation duration.
@@ -205,6 +243,7 @@ class Ui(QtWidgets.QMainWindow):
 			checkbox.setFixedWidth(checkbox.sizeHint().width())
 			checkbox.move(x, checkbox.y())
 			x += checkbox.width() + 4
+		self.manifold_warning = ManifoldWarningBackground(self.logOutput, self.tabWidget, self.tab_mtos)
 		self.thread_manager = QThreadPool()
 		self.setWindowTitle('GKFlasher [{}]'.format(__version__))
 		self.show()
