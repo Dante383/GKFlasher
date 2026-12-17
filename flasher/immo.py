@@ -178,7 +178,7 @@ def cli_write_vin (ecu: ECU) -> None:
 
 	cmd = kwp2000.commands.WriteDataByLocalIdentifier(0x90, vin.encode('ascii'))
 	try:
-		bus.execute(cmd)
+		ecu.bus.execute(cmd)
 	except kwp2000.Kwp2000NegativeResponseException as e:
 		print('[!] Not supported! Maybe the VIN is already written? ({})'.format(str(e.status)))
 		return
@@ -196,7 +196,7 @@ def cli_limp_home_teach (ecu: ECU) -> None:
 		password_a = (password >> 8)
 		password_b = (password & 0xFF)
 		try:
-			bus.execute(kwp2000.commands.StartRoutineByLocalIdentifier(Routine.ACTIVATE_LIMP_HOME.value, password_a, password_b))
+			ecu.bus.execute(kwp2000.commands.StartRoutineByLocalIdentifier(Routine.ACTIVATE_LIMP_HOME.value, password_a, password_b))
 		except kwp2000.Kwp2000NegativeResponseException as e:
 			print('[!] Invalid password! ({})'.format(str(e.status)))
 			return 

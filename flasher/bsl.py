@@ -1,8 +1,8 @@
 '''
 BSL: the C167's bootstrap loader, with the ECU held in boot mode, starts the SIMK4x
 kernel (kernel.py). Reads the external flash or the internal ROM, writes the external
-flash - the boot sectors included, and it can't brick the ECU: the boot ROM is in the
-CPU, it doesn't need the flash.
+flash, including the boot sectors. Recovery uses the CPU's boot ROM and does not
+require valid firmware in external flash.
 
 Over any gkbus K-line channel (a KKL cable or a J2534 adapter), at a fixed baudrate the
 boot ROM picks up from the first byte.
@@ -15,7 +15,7 @@ import time
 from .lzss import CompressedFlash, RamCodec, BSL_LAYOUT
 
 from .kernel import (
-	ACK, CHIPS, DONE, DRIVER_I4, DRIVER_V6, DRIVERS, FLASH_READ_BASE,
+	ACK, CHIPS, DONE, DRIVER_ADDRESS, DRIVER_I4, DRIVER_V6, DRIVERS, FLASH_READ_BASE,
 	KERNEL_ASSET, KERNEL_STARTED, VERIFY_FAILED, Flash, Kernel, KernelError, KernelLink, Progress, enter,
 	identification, load_asset, log, read_block_size, read_flash, run_session, save, write_flash,
 )
@@ -43,6 +43,7 @@ CPU_IDS = {
 	0xC5: 'SAK-C167CR-LM',
 	0xD5: 'SAK-C167CS-LM',
 }
+IDCHIP = 0xF07C  # C167CS hardware identifier; its high byte is 0x0C.
 
 SYSCON = 0xFF12
 # ROMEN = 0: the external flash from 0x000000
@@ -89,19 +90,23 @@ def fit_image (flash: Flash, image: bytes) -> bytes:
 	'''
 	size = flash.chip.size
 	if not size <= len(image) <= size + TRAILING_BYTES:
-		raise KernelError('The image is {} bytes, the {} is {}'.format(len(image), flash.chip.name, size))
+		raise KernelError('The image is {} bytes, the {} is {} bytes'.format(len(image), flash.chip.name, size))
 	if len(image) > size:
 		flash.log('[!] Ignoring {} trailing byte(s) past 0x{:X} in the image'.format(len(image) - size, size))
 	return image[:size]
 
 
-def bootstrap (kernel: Kernel, initial_reply=None) -> str | None:
+def bootstrap (kernel: Kernel, initial_reply=None, prefix=b'') -> str | None:
 	'''
 	The kernel up and answering: started through the boot ROM, or one a previous run left
 	running.
 
-	:return: the CPU, None for a kernel that was already running
+	:return: the CPU reported by the boot ROM, or None if no identifier was received
 	'''
+	if prefix:
+		kernel.log('[*] Boot ROM synchronized by the adapter at {} baud'.format(kernel.baudrate))
+		_upload_kernel(kernel, prefix)
+		return None
 	link = kernel.link
 	# a kernel finishing a block, or the adapter switching to K-line. Whatever it is,
 	# the boot ROM has to get 0x00 first: it measures the baudrate on it
@@ -135,14 +140,23 @@ def bootstrap (kernel: Kernel, initial_reply=None) -> str | None:
 	else:
 		kernel.log('[*] Boot ROM answered: {} (0x{:02X})'.format(cpu, reply[0]))
 
+	_upload_kernel(kernel)
+	return cpu
+
+
+def _upload_kernel(kernel: Kernel, prefix=b'') -> None:
+	'''Send the complete ROM loader, accounting for any adapter-supplied prefix.'''
+	link = kernel.link
 	loader = load_asset(BOOTSTRAP_ASSET)
 	code = load_asset(KERNEL_ASSET)
 	if len(loader) != BOOTSTRAP_SIZE or not code or len(code) % 2 or len(code) > MAX_KERNEL_SIZE:
 		raise KernelError('Broken install: bootstrap must be {} bytes; kernel must be nonempty, word-aligned and at most {} bytes'.format(
 			BOOTSTRAP_SIZE, MAX_KERNEL_SIZE))
+	if not loader.startswith(prefix):
+		raise KernelError('Unsupported adapter bootstrap prefix')
 
 	kernel.log('[*] Sending the bootstrap loader')
-	link.send(loader)
+	link.send(loader[len(prefix):])
 	_expect_started(link, LOADER_STARTED, 'bootstrap loader')
 	kernel.log('[*] Sending the kernel')
 	link.send(code)
@@ -150,7 +164,6 @@ def bootstrap (kernel: Kernel, initial_reply=None) -> str | None:
 	if not kernel.test_comm():
 		raise KernelError('The kernel started but doesn\'t answer')
 	kernel.log('[+] Kernel running')
-	return cpu
 
 
 def _expect_started (link: KernelLink, code: int, what: str) -> None:
@@ -172,8 +185,10 @@ def configure (kernel: Kernel, internal_rom: bool = False) -> None:
 	The bus the way the firmware would set it up: the flash on CS0, its write strobe on
 	CS1. Or the internal ROM mapped in instead
 	'''
-	# BSL streams reads directly; the 512-byte programming buffer is not a limit.
-	kernel.block_size = read_block_size(kernel.baudrate, BSL_READ_BLOCK_SIZE)
+	# BSL can read beyond the programming buffer, but each reply must still fit
+	# the channel's receive limit (including during driver and codec readback).
+	kernel.block_size = min(read_block_size(kernel.baudrate, BSL_READ_BLOCK_SIZE),
+		getattr(kernel.link.channel, 'max_read_size', BSL_READ_BLOCK_SIZE))
 	if internal_rom:
 		registers = (('SYSCON', SYSCON, SYSCON_INTERNAL_ROM),)
 	else:
@@ -193,9 +208,7 @@ def configure (kernel: Kernel, internal_rom: bool = False) -> None:
 
 def load_flash (kernel: Kernel, driver: str = 'auto') -> Flash:
 	'''
-	The flash, through the driver that gets known IDs out of it. The I4 board has the
-	data lines crossed, so the wrong driver reads them crossed. The V6 driver goes first:
-	on an I4 board it can't get the chip further than autoselect
+	Identify the flash wiring with a small RAM probe, then upload the selected driver.
 	'''
 	configure(kernel)
 	if driver != 'auto':
@@ -204,29 +217,44 @@ def load_flash (kernel: Kernel, driver: str = 'auto') -> Flash:
 		flash.identify()
 		return flash
 
+	kernel.log('[*] Detecting the flash data-line wiring')
+	probe = load_asset('assets/flash_probe.bin')
+	kernel.write_memory(DRIVER_ADDRESS, probe)
+	if kernel.read_memory(DRIVER_ADDRESS, len(probe)) != probe:
+		raise KernelError('The flash identification probe reads back different')
 	tried = []
 	for candidate in (DRIVER_V6, DRIVER_I4):
-		flash = CompressedFlash(kernel, candidate, layout=BSL_LAYOUT)
-		flash.upload()
-		ids = flash.read_ids()
+		# Keep the existing safe order. The straight sequence cannot program
+		# or erase a chip with crossed data lines.
+		registers = kernel.call(DRIVER_ADDRESS, [int(candidate.crossed)] + [0] * 7)
+		ids = tuple(candidate.uncross(word) & 0xFF for word in registers[:2])
 		if ids in CHIPS:
-			kernel.log('[*] The flash answers to the {} driver'.format(candidate.name))
+			kernel.log('[*] Selected the {} flash driver'.format(candidate.name))
+			flash = CompressedFlash(kernel, candidate, layout=BSL_LAYOUT)
+			flash.upload()
 			flash.identify(ids=ids)
 			return flash
 		found = '0x{:02X}/0x{:02X}'.format(*ids)
-		kernel.log('[*] Not a known chip through the {} driver ({})'.format(candidate.name, found))
 		tried.append('{}: {}'.format(candidate.name, found))
 	raise KernelError('No flash driver gets known chip IDs ({}). Not a SIMK4x, or the flash doesn\'t answer'.format(', '.join(tried)))
 
 
 # -- jobs -------------------------------------------------------------------
 
-def hwinfo (kernel: Kernel, cpu: str | None, driver: str) -> None:
-	kernel.log('[*] CPU: {}'.format(cpu or 'not known, the kernel was already running'))
+def log_cpu (kernel: Kernel, cpu: str | None) -> None:
+	if cpu is None:
+		chip_id = kernel.read_word(IDCHIP)
+		cpu = ('Infineon C167CS' if chip_id >> 8 == 0x0C
+			else 'C167 family (boot-ROM identifier unavailable)')
+	elif cpu == CPU_IDS[0xD5]:
+		cpu = 'Infineon C167CS'
+	kernel.log('[*] CPU: {}'.format(cpu))
+
+
+def hwinfo (kernel: Kernel, driver: str) -> None:
 	flash = load_flash(kernel, driver)
-	head = kernel.read_memory(FLASH_READ_BASE, 4)
 	ident = calibration_identification(lambda offset, size: kernel.read_memory(FLASH_READ_BASE + offset, size), flash.chip.size)
-	kernel.log('[*] Reset vector {}, identification {}'.format(head.hex(), ident))
+	kernel.log('[*] Calibration identification: {}'.format(ident))
 
 
 def read (kernel: Kernel, output_filename: str, driver: str) -> None:
@@ -310,25 +338,35 @@ def bsl_handler (channel, mode: str, image_filename: str | None = None, output_f
 	try:
 		link = KernelLink(channel)
 		kernel = Kernel(link, log_callback=log_callback, progress_callback=progress_callback)
-		log('[*] BSL {}: switch the ECU on in boot mode first'.format(
-			'with automatic baudrate discovery' if auto_baudrate else 'at {} baud'.format(kernel.baudrate)), log_callback)
+		log('[*] Trying to start BSL with automatic baudrate discovery' if auto_baudrate else
+			'[*] BSL at {} baud: switch the ECU on in boot mode first'.format(kernel.baudrate), log_callback)
 		try:
-			if auto_baudrate:
+			requested_rate = channel.get_baudrate()
+			if auto_baudrate or callable(getattr(channel, 'prepare_bootstrap', None)):
 				from .loader_baudrate import locate_loader, discover_loader_baudrate
-				kernel, reply = locate_loader(channel, log_callback)
+				kernel, reply = locate_loader(channel, log_callback, allow_bootstrap=True)
 				kernel.progress_callback = progress_callback
-				cpu = bootstrap(kernel, reply) if reply is not None else None
-				discover_loader_baudrate(kernel)
+				cpu = bootstrap(kernel, reply, getattr(kernel, 'bootstrap_prefix', b'')) if reply is not None else None
+				clock_callback = lambda: log_cpu(kernel, cpu)
+				if auto_baudrate:
+					discover_loader_baudrate(kernel, clock_callback=clock_callback)
+				elif channel.get_baudrate() != requested_rate:
+					selected = discover_loader_baudrate(kernel, candidates=(requested_rate,), clock_callback=clock_callback)
+					expected = round(kernel.uart_clock / max(1, round(kernel.uart_clock / requested_rate)))
+					if selected != expected:
+						raise KernelError('The requested transfer rate failed qualification; kernel remains at {} baud'.format(selected))
+				else:
+					log_cpu(kernel, cpu)
 			else:
 				cpu = bootstrap(kernel)
+				log_cpu(kernel, cpu)
 		except KernelError as e:
 			log('[!] {}'.format(e), log_callback)
 			return False
 
-		kernel.block_size = read_block_size(kernel.baudrate, BSL_READ_BLOCK_SIZE)
 		stamp = time.strftime('%Y%m%d_%H%M%S')
 		if mode == 'hwinfo':
-			job = lambda kernel: hwinfo(kernel, cpu, driver)
+			job = lambda kernel: hwinfo(kernel, driver)
 		elif mode == 'read':
 			job = lambda kernel: read(kernel, output_filename or 'bsl_read_{}.bin'.format(stamp), driver)
 		elif mode == 'readint':

@@ -5,7 +5,7 @@
 ;
 ; It copies the program to STAGE2, calls it there with a far call (the
 ; program ends with RETS), and returns to the firmware.
-; payload_loader() in flasher/mtos_asm.py sets STAGE2. See docs/mtos.md.
+; payload_loader() in flasher/mtos/payloads.py sets STAGE2. See docs/mtos.md.
 ; FAST=1 adds the MT75/ACK baud handshake and restores the UART on return.
 
 $MOD167
@@ -53,7 +53,7 @@ Rx2:    SRVWDT
         MOVBZ   R7, RL0
         SHL     R7, #8
         ADD     R6, R7          ; R6 = length
-        MOV     R4, #STAGE2     ; R4 = where the next byte goes
+        MOV     R4, ParamStage2     ; R4 = where the next byte goes
 Rx3:    SRVWDT
         JNB     S0RIR, Rx3
         MOVB    RL0, S0RBUF
@@ -62,7 +62,7 @@ Rx3:    SRVWDT
         ADD     R4, #1
         SUB     R6, #1
         JMPR    cc_NE, Rx3
-        CALLS   SEG STAGE2, SOF STAGE2
+        CALLS   SEG RunStage2, SOF RunStage2
 IF FAST
         MOVB RL1,#0
         CALLS SEG FastEcho,SOF FastEcho
@@ -84,8 +84,20 @@ ELSE
 ENDIF
         RET
 Main    ENDP
+; Tail-call the configured RAM address. Its RETS returns to the loader.
+RunStage2 PROC FAR
+        MOV R7,#0
+        PUSH R7
+        MOV R7,ParamStage2
+        PUSH R7
+        RETS
+RunStage2 ENDP
 IF FAST
 $INCLUDE (fast_link.inc)
 ENDIF
+
+ParamStage2 DW STAGE2
+ParamEntryReload DW ENTRY_RELOAD
+ParamBaudReload DW BAUD_RELOAD
 MTOS    ENDS
         END

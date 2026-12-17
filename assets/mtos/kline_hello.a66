@@ -1,5 +1,5 @@
 ; MTOS payload: proof of I/O. Sends "MTOS" over the K-line, then returns.
-; payload_kline_hello() in flasher/mtos_asm.py, run by --mtos-mode hello.
+; payload_kline_hello() in flasher/mtos/payloads.py, run by --mtos-mode hello.
 ; See docs/mtos.md.
 ; FAST=1 adds the MT75/ACK baud handshake and restores the UART on return.
 ;
@@ -63,5 +63,8 @@ Main    ENDP
 IF FAST
 $INCLUDE (fast_link.inc)
 ENDIF
+
+ParamEntryReload DW ENTRY_RELOAD
+ParamBaudReload DW BAUD_RELOAD
 MTOS    ENDS
         END

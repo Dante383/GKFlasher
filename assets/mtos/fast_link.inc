@@ -6,7 +6,8 @@ FastStart PROC FAR
     ; Firmware may reset S0BG before calling MTOS. Match the host explicitly.
     BCLR S0R
     BCLR S0BRS
-    MOV S0BG,#ENTRY_RELOAD
+    MOV R2,ParamEntryReload
+    MOV S0BG,R2
     BSET S0R
     MOVB RL1,#'M'
     CALLS SEG FastEcho,SOF FastEcho
@@ -25,7 +26,8 @@ FastStart PROC FAR
     CMP R2,#0
     JMPR cc_EQ,FastAbort
     BCLR S0BRS
-    MOV S0BG,#BAUD_RELOAD
+    MOV R2,ParamBaudReload
+    MOV S0BG,R2
     MOV R2,#128
     MOV R3,#0
 FastWait:

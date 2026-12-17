@@ -4,8 +4,8 @@ from typing import Self
 from gkbus.protocol import kwp2000
 from gkbus.channel import KLineChannel
 from gkbus.device import SerialKLineChannel
-from gkbus.exceptions import TimeoutException
-from ecu_definitions import ECU_IDENTIFICATION_TABLE, IOIdentifier, AccessLevel
+from gkbus.exceptions import ChannelException, TimeoutException
+from ecu_definitions import ECU_IDENTIFICATION_TABLE, IOIdentifier, AccessLevel, ADAPTIVE_VALUE_OPTIONS
 from dataclasses import dataclass, replace
 
 logger = logging.getLogger(__name__)
@@ -84,12 +84,16 @@ def enable_security_access (bus: kwp2000.Kwp2000Protocol, timeout: float = 30.0)
 # after its response (measured on a bench: 7 ms fails, 10 ms works), so keep a margin floor.
 # 10 ms passed repeated full reads; keep this floor above the unreliable 7 ms case.
 KWP_RESPONSE_TIMEOUT = 2.0
+# Session entry should answer promptly; long erase/verify waits keep the normal timeout.
+KWP_STARTUP_TIMEOUT = 0.5
 P3_MIN_FLOOR_MS = 10.0
 
-def configure_serial_kline(channel, p4_min: float = 0.001) -> None:
-	"""Pace serial writes by their echoes and enable bounded read recovery."""
-	if isinstance(channel, SerialKLineChannel):
-		timing = replace(channel.get_timing(), p4_min=p4_min, p4_max=18.0 if p4_min > 0 else None)
+def configure_kline(channel, p4_min: float = 0.001) -> None:
+	"""Set request pacing; serial channels also check echoes and bound byte gaps."""
+	if isinstance(channel, KLineChannel):
+		timing = replace(channel.get_timing(), p4_min=p4_min)
+		if isinstance(channel, SerialKLineChannel):
+			timing = replace(timing, p4_max=18.0 if p4_min > 0 else None)
 		channel.default_timing = timing
 		channel.set_timing(timing)
 
@@ -121,7 +125,8 @@ def negotiate_timing (bus: kwp2000.Kwp2000Protocol) -> bool:
 		# p2min p2max >p3min< p3max p4min, 0.5 ms per bit: the flash session's default p3min
 		# of 0x6e is the 55 ms the SIMK43 was measured to need
 		ecu_p3min = limits[2] / 2
-		channel.set_timing(replace(channel.get_timing(), p3_min=max(ecu_p3min, P3_MIN_FLOOR_MS)))
+		adapter_floor = getattr(channel, 'p3_min_floor_ms', P3_MIN_FLOOR_MS)
+		channel.set_timing(replace(channel.get_timing(), p3_min=max(ecu_p3min, adapter_floor)))
 	return True
 
 def release_timing (bus: kwp2000.Kwp2000Protocol) -> None:
@@ -180,7 +185,7 @@ class DesiredBaudrate:
 	'''
 	Index is the value sent with StartDiagnosticSession, baudrate is the serial interface baudrate
 	'''
-	index: int
+	index: int | None
 	baudrate: int | None
 
 	def session_command (self, session_type: kwp2000.enums.DiagnosticSession) -> kwp2000.commands.StartDiagnosticSession:
@@ -189,6 +194,50 @@ class DesiredBaudrate:
 		if self.index == 0x06:
 			command.append_data(self.baudrate.to_bytes(3, 'big'))
 		return command
+
+
+def start_flash_session(bus, desired_baudrate: DesiredBaudrate) -> None:
+	"""Enter the flash session before enabling paced bulk transfers.
+
+	A lost baud-change reply may mean the ECU already switched rates. Retry that
+	request at the selected rate, rather than replaying it at the startup rate.
+	"""
+	channel = bus.transport.channel
+	maximum = getattr(channel, 'max_baudrate', None)
+	if maximum and desired_baudrate.baudrate and desired_baudrate.baudrate > maximum:
+		raise ValueError('The selected interface supports at most {} baud'.format(maximum))
+	timing = channel.default_timing if isinstance(channel, SerialKLineChannel) else None
+	if timing is not None:
+		channel.default_timing = replace(timing, p4_min=0, p4_max=None, p4_prefix=None)
+		channel.reset_timing()
+	command = desired_baudrate.session_command(kwp2000.enums.DiagnosticSession.FLASH_REPROGRAMMING)
+	try:
+		try:
+			bus.execute(command, timeout=KWP_STARTUP_TIMEOUT)
+		except ChannelException as exc:
+			if desired_baudrate.index is not None:
+				if not isinstance(exc, TimeoutException):
+					raise
+				channel.set_baudrate(desired_baudrate.baudrate)
+			elif timing is not None and not isinstance(exc, TimeoutException):
+				# A damaged startup frame needs a fresh wake-up. This recovery is
+				# only for session entry, never programming commands.
+				logger.info('Repeating K-Line initialization after a startup error')
+				bus._stop_keepalive()
+				time.sleep(0.3)
+				bus.init(kwp2000.commands.StartCommunication(),
+					keepalive_command=bus.keepalive_command,
+					keepalive_delay=bus.keepalive_delay)
+			if isinstance(channel, KLineChannel):
+				channel.reset_buffers()
+			bus.execute(command, timeout=KWP_STARTUP_TIMEOUT)
+		if desired_baudrate.index is not None:
+			channel.set_baudrate(desired_baudrate.baudrate)
+	finally:
+		if timing is not None:
+			channel.default_timing = timing
+			channel.reset_timing()
+
 
 @dataclass
 class RegionOffsets:
@@ -371,9 +420,12 @@ class ECU:
 				raise e
 		return data
 
-	def clear_adaptive_values (self):
+	def clear_adaptive_values (self, identifier: IOIdentifier = IOIdentifier.ADAPTIVE_VALUES):
+		'''Reset the selected adaptive values. The default resets all adaptive values.'''
+		if identifier not in (option[0] for option in ADAPTIVE_VALUE_OPTIONS.values()):
+			raise ValueError('Invalid adaptive values identifier')
 		self.bus.execute(self.desired_baudrate.session_command(kwp2000.enums.DiagnosticSession.DEFAULT))
-		self.bus.execute(kwp2000.commands.InputOutputControlByLocalIdentifier(IOIdentifier.ADAPTIVE_VALUES.value, kwp2000.enums.InputOutputControlParameter.RESET_TO_DEFAULT))
+		self.bus.execute(kwp2000.commands.InputOutputControlByLocalIdentifier(identifier.value, kwp2000.enums.InputOutputControlParameter.RESET_TO_DEFAULT))
 		self._restore_session()
 
 	def clear_dtcs (self, group: kwp2000.enums.DtcGroup = kwp2000.enums.DtcGroup.POWERTRAIN) -> None:

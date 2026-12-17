@@ -1,0 +1,61 @@
+; Identify AMD-compatible flash before the full flash driver is uploaded.
+; R8 selects straight (0) or crossed (1) data lines. R8/R9 return the raw
+; manufacturer/device words. Use the straight probe first, as with the drivers.
+; The probe uses only reset and autoselect commands. It does not erase or program.
+; The selected driver replaces this code after identification is complete.
+$MOD167
+$SEGMENTED
+$INCLUDE (REG167.INC)
+ASSUME DPP3:SYSTEM
+
+FlashProbeCode SECTION CODE AT 0F600H
+FlashProbe PROC FAR
+    PUSH R0
+    PUSH R4
+    PUSH R5
+    PUSH R6
+    PUSH R7
+
+    MOV R4,#0AAH
+    MOV R5,#055H
+    MOV R6,#090H
+    MOV R7,#0F0H
+    CMP R8,#0
+    JMPR cc_EQ,ProbeChip
+    MOV R4,#02244H
+    MOV R5,#08811H
+    MOV R6,#041H
+    MOV R7,#055H
+
+ProbeChip:
+    MOV R0,#0
+    EXTS #040H,#1
+    MOV [R0],R7                     ; Start in array-read mode.
+    MOV R0,#0AAAH
+    EXTS #040H,#1
+    MOV [R0],R4
+    MOV R0,#0554H
+    EXTS #040H,#1
+    MOV [R0],R5
+    MOV R0,#0AAAH
+    EXTS #040H,#1
+    MOV [R0],R6                     ; Enter autoselect mode.
+    MOV R0,#0
+    EXTS #080H,#1
+    MOV R8,[R0]
+    MOV R0,#2
+    EXTS #080H,#1
+    MOV R9,[R0]
+    MOV R0,#0
+    EXTS #040H,#1
+    MOV [R0],R7                     ; Restore array-read mode before return.
+
+    POP R7
+    POP R6
+    POP R5
+    POP R4
+    POP R0
+    RETS
+FlashProbe ENDP
+FlashProbeCode ENDS
+END

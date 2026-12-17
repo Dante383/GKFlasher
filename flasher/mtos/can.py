@@ -11,7 +11,7 @@ from gkbus.channel import CanFilter, CanFrame
 from gkbus.exceptions import TimeoutException
 
 from ..kernel import Kernel, KernelError, KernelLink, load_asset, xor_checksum, run_session
-from .asm import _code, build_blob
+from .payloads import _code, build_blob
 from ..progress import Progress, transfer_summary
 from ..rsw.handler import TX_ID, RX_ID
 
@@ -21,7 +21,8 @@ class CanKernelLink(KernelLink):
 	def __init__(self, channel):
 		super().__init__(channel)
 		# SLCAN's ASCII/USB receive queue needs shorter bursts than PCAN's.
-		self.window = 16 if getattr(channel, 'interface', '') == 'pcan' else 4
+		self.window = getattr(channel, 'receive_window',
+			16 if getattr(channel, 'interface', '') == 'pcan' else 4)
 		self.tx_sequence = self.rx_sequence = 0
 		self._buffer = bytearray()
 
@@ -92,7 +93,12 @@ class CanKernelLink(KernelLink):
 			if remaining <= 0:
 				break
 			try:
+				before = len(self._buffer)
 				self._accept(self._receive(remaining))
+				# Serial CAN bridges pause between acknowledged windows. Bound the
+				# idle gap, allowing a finite reply to keep making progress.
+				if len(self._buffer) > before:
+					deadline = time.monotonic() + timeout
 			except KernelError as exc:
 				if isinstance(exc.__cause__, TimeoutException):
 					break

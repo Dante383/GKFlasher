@@ -72,8 +72,10 @@ def prepare_flash_payloads(ecu: ECU, image: bytes, flash_calibration=True, flash
 
 def read_page_16kib(ecu: ECU, offset: int, at_a_time: int = 254, progress_callback=False, log_callback=print, size: int = page_size_b) -> bytearray:
 	from . import kwp_compression
-	# On CAN, encoding costs more than the wire time it saves. K-Line keeps compression.
-	compressed = (not isinstance(ecu.bus.transport.channel, CanChannel)
+	# Serial bridges can benefit from compression even over CAN. Let the channel
+	# advertise that preference without identifying adapter models here.
+	channel = ecu.bus.transport.channel
+	compressed = (getattr(channel, 'prefer_compressed_reads', not isinstance(channel, CanChannel))
 		and kwp_compression.available(ecu) and 0x80000 <= offset < 0x100000)
 	address_start = offset
 	address_stop = offset+size
@@ -87,6 +89,7 @@ def read_page_16kib(ecu: ECU, offset: int, at_a_time: int = 254, progress_callba
 	while True:
 		if compressed:
 			at_a_time = min(kwp_compression.BLOCK_SIZE, address_stop - address)
+		at_a_time = min(at_a_time, getattr(channel, 'max_kwp_read_size', at_a_time))
 		if ( (address_stop-address) < at_a_time ):
 			at_a_time = (address_stop-address)
 
@@ -159,7 +162,14 @@ def write_memory(ecu: ECU, payload: bytes, flash_start: int, flash_size: int, pr
 	from . import kwp_compression
 	compressed = kwp_compression.available(ecu)
 	channel = getattr(ecu.bus.transport, 'channel', None)
-	original_timing = channel.get_timing() if isinstance(channel, SerialKLineChannel) else None
+	maximum = getattr(channel, 'max_kwp_payload', 255)
+	packet_size = min(254, (maximum - 1) & ~1)
+	if packet_size < 2:
+		raise ValueError('The interface cannot send a flash-programming block')
+	compressed = compressed and maximum >= kwp_compression.PACKED_LIMIT + 1
+	unpaced_limit = getattr(channel, 'max_unpaced_write_baudrate', 0)
+	unpaced = unpaced_limit and channel.get_baudrate() <= unpaced_limit
+	original_timing = channel.get_timing() if isinstance(channel, SerialKLineChannel) or unpaced else None
 	transfer_timing = None
 	if original_timing is not None:
 		if channel.get_baudrate() > 20000 and getattr(ecu, 'fast_kwp_write', False):
@@ -191,7 +201,8 @@ def write_memory(ecu: ECU, payload: bytes, flash_start: int, flash_size: int, pr
 		if original_timing is not None:
 			channel.set_timing(transfer_timing or original_timing)
 		packets = (list(kwp_compression.packets(payload)) if compressed else
-			[(payload[start:start + 254], len(payload[start:start + 254])) for start in range(0, flash_size, 254)])
+			[(payload[start:start + packet_size], len(payload[start:start + packet_size]))
+			 for start in range(0, flash_size, packet_size)])
 		for packets_written, (packet, size) in enumerate(packets):
 			if progress_callback:
 				progress_callback.title('Packet {}/{}'.format(packets_written + 1, len(packets)))

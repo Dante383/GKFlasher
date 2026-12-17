@@ -1,23 +1,24 @@
 import argparse, time, yaml, logging, sys, os, traceback
 from datetime import datetime
-from dataclasses import replace
 from alive_progress import alive_bar
-from gkbus.device import Bus, DeviceABC, SerialKLineChannel, discover, find_device
-from gkbus.exceptions import DeviceException, GkbusException, TimeoutException
+from gkbus.device import Bus, DeviceABC, discover, find_device
+from gkbus.exceptions import ChannelException, DeviceException, GkbusException, OpeningChannelException
 from gkbus.transport import Kwp2000OverKLineTransport, Kwp2000OverCanTransport, RawPacket, PacketDirection
 from gkbus.protocol import kwp2000
 from gkbus.channel import KLineTiming, KLineChannel
 from flasher.memory import read_memory, write_memory, prepare_flash_payloads, prepare_write_memory
-from flasher.ecu import KWP_RESPONSE_TIMEOUT, ECU, identify_ecu, fetch_ecu_identification, enable_security_access, configure_serial_kline, negotiate_timing, end_diagnostic_session, ECUIdentificationException, DesiredBaudrate
+from flasher.ecu import KWP_RESPONSE_TIMEOUT, ECU, identify_ecu, fetch_ecu_identification, enable_security_access, configure_kline, negotiate_timing, end_diagnostic_session, start_flash_session, ECUIdentificationException, DesiredBaudrate
+from flasher.adapters import recommend_adapter_timing
+from gkbus.device.serial.ftdi_settings import run_latency_helper
 from flasher.baudrate import discover_baudrate
 from flasher.checksum import correct_checksum
-from ecu_definitions import ECU_IDENTIFICATION_TABLE, BAUDRATES, Routine, ReprogrammingStatus, AccessLevel
-from flasher.logging import logger, logger_raw
+from ecu_definitions import ECU_IDENTIFICATION_TABLE, BAUDRATES, Routine, ReprogrammingStatus, AccessLevel, ADAPTIVE_VALUE_OPTIONS
+from flasher.logging import logger
 from flasher.immo import cli_immo, cli_immo_info
 from flasher.lineswap import generate_sie, generate_bin
 from flasher.rsw.handler import rsw_handler
 from flasher.mtos.handler import mtos_handler, attach_session, KERNEL_MODES, MTOS_MODES, WRITE_MODES, MTOS_BAUDRATE
-from flasher.mtos.asm import mtos_baudrate
+from flasher.mtos.payloads import mtos_baudrate
 from flasher import bsl
 from flasher.kernel import KERNEL_TIMING
 from flasher.progress import transfer_summary
@@ -153,10 +154,11 @@ def cli_flash_eeprom (ecu, input_filename, flash_calibration=True, flash_program
 	ecu.bus.execute(kwp2000.commands.ECUReset(kwp2000.enums.ResetMode.POWER_ON_RESET)).get_data()
 	ecu.bus.close()
 	
-def cli_clear_adaptive_values (ecu):
-	print('[*] Clearing adaptive values.. ', end='')
-	ecu.clear_adaptive_values()
-	print('Done! Turn off ignition for 10 seconds to apply changes.')
+def cli_clear_adaptive_values (ecu, selection='all'):
+	identifier, label = ADAPTIVE_VALUE_OPTIONS[selection]
+	print('[*] Clearing adaptive values: {}'.format(label))
+	ecu.clear_adaptive_values(identifier)
+	print('[*] Done! Turn off ignition for 10 seconds to apply changes.')
 
 def cli_reset_transmission_configuration (ecu):
 	print('[*] Resetting transmission type configuration.. ', end='')
@@ -201,7 +203,7 @@ def load_config (config_filename):
 def load_arguments ():
 	parser = argparse.ArgumentParser(prog='GKFlasher v{}'.format(__version__))
 	parser.add_argument('-p', '--protocol', help='Protocol to use. canbus or kline')
-	parser.add_argument('-i', '--interface', help='Linux: can0 for socketCAN. | Windows: gs_usb:0, slcan:COM69, pcan:PCAN_USBBUS1, vector:0, cansub:aabbccdd-usb.local@1 | J2534: j2534, j2534:openport')
+	parser.add_argument('-i', '--interface', help='Interface name provided by gkbus, e.g. COM3, /dev/ttyUSB0 or pcan:PCAN_USBBUS1. See docs/cli.md for setup.')
 	parser.add_argument('-b', '--baudrate', type=int)
 	parser.add_argument('--desired-baudrate', type=lambda x: int(x,0),
 		help='ECU baudrate selector; omitted = automatic normal K-Line discovery. Normal KWP 0x06 requires --session-baudrate. '
@@ -222,7 +224,9 @@ def load_arguments ():
 	parser.add_argument('--correct-checksum')
 	parser.add_argument('--bin-to-sie')
 	parser.add_argument('--sie-to-bin')	
-	parser.add_argument('--clear-adaptive-values', action='store_true')
+	parser.add_argument('--clear-adaptive-values', nargs='?', const='all',
+		choices=ADAPTIVE_VALUE_OPTIONS,
+		help='Clear the selected adaptive values. Omit the selection to clear all adaptive values')
 	parser.add_argument('--reset-transmission-configuration', action='store_true', help='Reset transmission type (A/T) version configuration')
 	parser.add_argument('--reset-tcs-configuration', action='store_true', help='Reset TCS version configuration')
 	parser.add_argument('-l', '--logger', action='store_true')
@@ -339,7 +343,9 @@ def load_arguments ():
 
 def select_device (interface: str, bus_type: Bus) -> DeviceABC:
 	try:
-		return find_device(interface, {bus_type})
+		device = find_device(interface, {bus_type})
+		recommend_adapter_timing(device)
+		return device
 	except DeviceException:
 		print('[!] Interface not found: {}'.format(interface))
 
@@ -359,7 +365,9 @@ def select_device (interface: str, bus_type: Bus) -> DeviceABC:
 			print('Please enter a valid number.')
 			continue
 		if 1 <= index <= len(devices):
-			return devices[index - 1]
+			device = devices[index - 1]
+			recommend_adapter_timing(device)
+			return device
 		print('Enter a number from 1 to {}.'.format(len(devices)))
 
 def initialize_bus (protocol: str, protocol_config: dict) -> tuple[DeviceABC, kwp2000.Kwp2000Protocol]:
@@ -377,7 +385,7 @@ def initialize_bus (protocol: str, protocol_config: dict) -> tuple[DeviceABC, kw
 	# opened here rather than by the transport, so the channel outlives the KWP2000 session
 	# (RSW switches to CCP on it). Closed by device.close()
 	channel.open()
-	configure_serial_kline(channel, p4_min=protocol_config.get('p4_min', 0.001))
+	configure_kline(channel, p4_min=protocol_config.get('p4_min', 0.001))
 
 	return device, kwp2000.Kwp2000Protocol(transport)
 
@@ -422,13 +430,7 @@ def main(bus: kwp2000.Kwp2000Protocol, args):
 	ram_loader = args.mtos or (args.rsw and isinstance(channel, KLineChannel))
 	automatic_baudrate = isinstance(channel, KLineChannel) and not ram_loader and args.desired_baudrate is None
 	if ram_loader:
-		configure_serial_kline(channel, p4_min=0)
-	paced_timing = None
-	if isinstance(channel, SerialKLineChannel) and args.kline_p4_min is not None and args.kline_p4_min > 0:
-		# Keep startup frames contiguous; enable guarded pacing after the baud handoff.
-		paced_timing = replace(channel.get_timing(), p4_max=18.0)
-		channel.default_timing = replace(channel.default_timing, p4_min=0)
-		channel.reset_timing()
+		configure_kline(channel, p4_min=0)
 	bus.transport.set_timeout(KWP_RESPONSE_TIMEOUT)
 	bus.init(kwp2000.commands.StartCommunication(), keepalive_command=kwp2000.commands.TesterPresent(kwp2000.enums.ResponseType.REQUIRED), keepalive_delay=1.5)
 	bus.transport.set_buffer_size(20)
@@ -447,23 +449,11 @@ def main(bus: kwp2000.Kwp2000Protocol, args):
 			return
 
 		print('[*] Trying to start diagnostic session with baudrate {}'.format(desired_baudrate.baudrate))
-		try:
-			bus.execute(desired_baudrate.session_command(kwp2000.enums.DiagnosticSession.FLASH_REPROGRAMMING))
-			bus.transport.channel.set_baudrate(desired_baudrate.baudrate)
-		except TimeoutException:
-			# it's possible that the bus is already running at the desired baudrate - let's check
-			bus.transport.channel.reset_buffers()
-			bus.transport.channel.set_baudrate(desired_baudrate.baudrate)
-			bus.execute(desired_baudrate.session_command(kwp2000.enums.DiagnosticSession.FLASH_REPROGRAMMING))
 	else:
 		# @todo: not ideal, but its a bridge towards moving this completely to the ECU class. it was a mess
 		desired_baudrate = DesiredBaudrate(index=None, baudrate=10400)
 		print('[*] Trying to start diagnostic session')
-		bus.execute(kwp2000.commands.StartDiagnosticSession(kwp2000.enums.DiagnosticSession.FLASH_REPROGRAMMING))
-		
-	if paced_timing is not None:
-		channel.default_timing = paced_timing
-		channel.set_timing(paced_timing)
+	start_flash_session(bus, desired_baudrate)
 	if automatic_baudrate:
 		# Shorten startup security/identification traffic; session probes reset
 		# these timings, so discovery is followed by the normal negotiation below.
@@ -485,7 +475,7 @@ def main(bus: kwp2000.Kwp2000Protocol, args):
 		return
 
 	if automatic_baudrate:
-		desired_baudrate = discover_baudrate(ecu)
+		desired_baudrate = discover_baudrate(ecu, programming=bool(args.flash or args.flash_calibration or args.flash_program))
 		print('[*] Set timing parameters to maximum')
 		if not negotiate_timing(bus):
 			print('[!] Not supported on this ECU!')
@@ -528,7 +518,7 @@ def main(bus: kwp2000.Kwp2000Protocol, args):
 		cli_read_eeprom(ecu, eeprom_size, address_start=ecu.get_region('calibration').read.address, address_stop=ecu.get_region('calibration').read.address+ecu.get_region('calibration').read.size, output_filename=args.output)
 	if (args.read_program):
 		address_start = ecu.get_region('program').read.address
-		address_stop = address_start+ecu.get_region('program').read.address
+		address_stop = address_start+ecu.get_region('program').read.size
 		cli_read_eeprom(ecu, eeprom_size, address_start=address_start, address_stop=address_stop, output_filename=args.output)
 	if (args.read_dtcs):
 		cli_read_dtcs(ecu)
@@ -541,7 +531,7 @@ def main(bus: kwp2000.Kwp2000Protocol, args):
 		cli_flash_eeprom(ecu, input_filename=args.flash_program, flash_program=True, flash_calibration=False)
 
 	if (args.clear_adaptive_values):
-		cli_clear_adaptive_values(ecu)
+		cli_clear_adaptive_values(ecu, args.clear_adaptive_values)
 	if (args.clear_dtcs):
 		cli_clear_dtcs(ecu)
 	if (args.reset_transmission_configuration):
@@ -617,7 +607,7 @@ def bsl_main (args) -> int:
 	channel = None
 	try:
 		channel = device.kline(baudrate=args.bsl_baudrate or 57600, timing=KERNEL_TIMING)
-		channel.open()
+		channel.open_bootstrap()
 		finished = bsl.bsl_handler(channel, args.bsl_mode, image_filename=args.bsl_image, output_filename=args.output,
 			driver=args.bsl_driver, rom_size=args.bsl_rom_size, skip_verify=args.no_verify,
 			skip_backup=args.skip_backup, force=args.force_write, auto_baudrate=args.bsl_baudrate is None)
@@ -650,6 +640,9 @@ def cli_exception_hook(exception_type, exception, traceback):
 
 
 if __name__ == '__main__':
+	helper_status = run_latency_helper(sys.argv[1:])
+	if helper_status is not None:
+		sys.exit(helper_status)
 	sys.excepthook = cli_exception_hook
 	GKFlasher_config, args = load_arguments()
 
@@ -678,14 +671,23 @@ if __name__ == '__main__':
 		print('[!] Failed to open the interface: {}'.format(e))
 		sys.exit(1)
 
+	exit_code = 0
 	try:
 		if args.mtos and args.mtos_attach:
 			mtos_attach(bus, args)
 		else:
 			main(bus, args)
 	except KeyboardInterrupt:
+		exit_code = 130
 		print('\n[!] Interrupted')
+	except OpeningChannelException as exc:
+		exit_code = 1
+		print('[!] Could not initialize interface: {}'.format(exc))
+	except ChannelException:
+		exit_code = 1
+		print('[!] Timeout! Try again. Maybe the ECU isn\'t connected properly?')
 	except Exception:
+		exit_code = 1
 		print('\n\n[!] Exception in main thread!')
 		print(traceback.format_exc())
 		print('[*] Dumping buffer:\n')
@@ -696,4 +698,4 @@ if __name__ == '__main__':
 	bus.close()
 	device.close()
 	sys.stdout.flush()
-	os._exit(0)
+	os._exit(exit_code)

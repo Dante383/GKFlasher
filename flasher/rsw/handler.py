@@ -389,6 +389,8 @@ def rsw_handler(ecu, mode, bin_file, progress_callback=None, log_callback=None, 
         raise ValueError('Unknown RSW mode: {}'.format(mode))
     if not all(name in ecu.regions for name in ('boot1', 'boot2', 'calibration', 'program')):
         raise ValueError('This ECU layout is not supported by the SIMK43 RSW loader')
+    if not getattr(ecu.bus.transport.channel, 'supports_ram_loader', True):
+        raise ValueError('This interface does not support RSW RAM loaders')
     full_bin = None
     if mode != 'virginize':
         with open(bin_file, 'rb') as file:

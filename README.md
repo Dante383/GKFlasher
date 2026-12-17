@@ -11,9 +11,9 @@ This project is supported by [OpenGK.org](https://opengk.org/)
 
 ## Installation 
 
-We have precompiled MSI install packages available from the GitHub releases page.
+We recommend using the precompiled MSI install package available from the GitHub releases page.
 
-Alternatively:
+Alternatively for a manual install:
 
 Clone the repository
 
@@ -24,7 +24,7 @@ https://www.python.org/downloads/
 
 Install required packages
 
-`python3 -m pip install -r requirements.txt`
+`python3 -m pip install -r requirements.txt openc166==0.7.95`
 
 Assemble the loader binaries from source (required when running from a checkout):
 
@@ -37,7 +37,11 @@ include the generated assets.
 
 Connectivity is handled by the [GKBus](https://github.com/Dante383/gkbus) library, and that's where you'll find the most up to date list of supported hardware.
 
-- KKL/FTDI cables - supports both genuine and knockoff (usually CH340) adapters. A genuine FTDI adapter is recommended for best performance. K+CAN adapters are supported, but only for K-Line - currently it's impossible to use CANBus through such an adapter, you'll need a separate CANBus interface or a J2534.
+- KKL/FTDI cables - supports both genuine and knockoff (usually CH340) adapters. A genuine adapter is recommended for best performance.
+
+- VAG K+CAN Commander, ELM327 and OBDLink SX - select the correct backend in the interface list. See the [gkbus adapter instructions](https://github.com/Dante383/gkbus#devices) for supported operations and setup.
+
+- Legacy Ross-Tech HEX-USB - K-Line on Windows. Install the Ross-Tech USB driver before use.
 
 - SocketCAN - native CAN (e.g. `can0`) interfaces on Linux. Recommended: Canable with Candlelight firmware
 
@@ -58,7 +62,7 @@ Full support, including 8mbit dev ECUs and [OpenGK custom firmware](https://gith
 ### SIM2K-47 ✅
 
 **Full support**, including immobilizer. Tested only on 2008 i30 FD, units from other cars might fail to autoidentify but should still work fully - please let us know if you run into it.
-BSL not tested but should work - same CPU and EEPROM.
+BSL support for this ECU has not been established.
 
 ### SIM2K-141 - ⚠️ no support yet
 
@@ -84,16 +88,13 @@ See [Command line interface overview](docs/cli.md) for documentation
 ### OpenGK high-speed K-Line
 
 See [OpenGK high-speed K-Line](docs/high-speed-kline.md) for firmware requirements,
-transfer timing and MTOS options.
+automatic selection and manual baudrate options.
 
 ### Optional KWP compression
 
-Compatible OpenGK firmware advertises `OGKLZS01` and enables CRC16-checked LZSS
-for ordinary calibration/program reads and writes, in both CLI and GUI. No new
-option is needed. Other firmware retains standard KWP transfers. Compressed
-blocks fit the existing KWP frame size; write acknowledgements are never blindly
-replayed. The matching custom firmware extension is required for KWP, whereas
-BSL uploads its shared codec to RAM without changing ECU firmware.
+Compression is automatic when the ECU and transfer mode support it. Normal KWP
+compression requires compatible OpenGK firmware. BSL and MTOS can load their
+compression helpers into RAM. No additional option is required.
 
 ### Kernel sources
 

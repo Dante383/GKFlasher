@@ -284,6 +284,9 @@ BAUDRATES = {
 	0x05: 125000
 }
 
+# Exact C167 rates above the presets, only for the advertised OpenGK handler.
+FAST_KWP_BAUDRATES = (750000, 375000, 250000)
+
 # Other physical UART rates observed for the same preset selectors.
 BAUDRATE_ALTERNATIVES = {
 	0x03: (37500,),
@@ -347,4 +350,27 @@ class IOIdentifier (Enum):
 	VERSION_CONFIGURATION_AUTOMATIC_TRANSAXLE = 0x40
 	VERSION_CONFIGURATION_TRACTION_CONTROL_SYSTEM = 0x41
 	ADAPTIVE_VALUES = 0x50
+	ADAPT_ALTITUDE = 0x51
+	ADAPT_KNOCK = 0x52
+	ADAPT_TPS_IDLE = 0x53
+	ADAPT_LAMBDA_COLD = 0x54
+	ADAPT_IDLE_TORQUE = 0x55
+	ADAPT_IGN_ROUGHNESS = 0x59
+	ADAPT_PURGE = 0x5A
+	ADAPT_MISFIRE = 0x5B
+	ADAPT_CAM_EDGES = 0x5C
 	_OPENGK_PATCH_PRIVILEGE_ESCALATION = 0xBB 
+
+
+ADAPTIVE_VALUE_OPTIONS = {
+	'all': (IOIdentifier.ADAPTIVE_VALUES, 'All adaptive values'),
+	'altitude': (IOIdentifier.ADAPT_ALTITUDE, 'Ambient pressure / altitude'),
+	'knock': (IOIdentifier.ADAPT_KNOCK, 'Knock / torque ratio'),
+	'tps-idle': (IOIdentifier.ADAPT_TPS_IDLE, 'Throttle idle position'),
+	'lambda-cold': (IOIdentifier.ADAPT_LAMBDA_COLD, 'Lambda cold-start counter'),
+	'idle-torque': (IOIdentifier.ADAPT_IDLE_TORQUE, 'Idle torque'),
+	'ign-roughness': (IOIdentifier.ADAPT_IGN_ROUGHNESS, 'Ignition roughness'),
+	'purge': (IOIdentifier.ADAPT_PURGE, 'Purge valve duty'),
+	'misfire': (IOIdentifier.ADAPT_MISFIRE, 'Misfire thresholds'),
+	'cam-edges': (IOIdentifier.ADAPT_CAM_EDGES, 'Cam reference edges'),
+}

@@ -4,25 +4,27 @@ from datetime import datetime
 from functools import partial
 from concurrent.futures import Future
 
-import plyer
 from PyQt5 import QtWidgets, uic
 from PyQt5.QtGui import QFont, QFontDatabase, QPainter, QColor
 from PyQt5.QtWidgets import QFileDialog, QMessageBox
-from PyQt5.QtCore import Qt, QThreadPool, QObject, pyqtSignal, QRunnable, pyqtSlot, QTimer, QThread, QEvent, QRectF
+from PyQt5.QtCore import Qt, QThreadPool, QObject, pyqtSignal, QRunnable, pyqtSlot, QTimer, QThread, QSettings, QEvent, QRectF
 from plyer import notification
-import gkbus, yaml, traceback, logging
-from gkbus.device import Bus, DeviceABC, discover
-from gkbus.exceptions import GkbusException, TimeoutException
+import yaml, traceback, logging
+from gkbus.device import Bus, DeviceABC, SerialKLineDevice, VagKCanDevice, ObdLinkDevice, Elm327Device, discover
+from gkbus.exceptions import ChannelException, GkbusException, OpeningChannelException, TimeoutException
 from gkbus.transport import Kwp2000OverKLineTransport, Kwp2000OverCanTransport, RawPacket, PacketDirection
 from gkbus.protocol import kwp2000
 from gkbus.protocol.kwp2000.commands import *
 from gkbus.protocol.kwp2000.enums import *
-from flasher.ecu import KWP_RESPONSE_TIMEOUT, enable_security_access, configure_serial_kline, fetch_ecu_identification, identify_ecu, negotiate_timing, end_diagnostic_session, ECUIdentificationException, ECU, DesiredBaudrate
+from flasher.ecu import KWP_RESPONSE_TIMEOUT, enable_security_access, configure_kline, fetch_ecu_identification, identify_ecu, negotiate_timing, end_diagnostic_session, start_flash_session, ECUIdentificationException, ECU, DesiredBaudrate
 from flasher.baudrate import discover_baudrate
+from flasher.adapters import recommend_adapter_timing
+from flasher.interface_events import InterfaceEvents
+from gkbus.device.serial.ftdi_settings import run_latency_helper
 from flasher.memory import read_memory, write_memory, prepare_flash_payloads, prepare_write_memory
 from flasher.checksum import *
 from flasher.immo import immo_status
-from ecu_definitions import ECU_IDENTIFICATION_TABLE, BAUDRATES, Routine, AccessLevel
+from ecu_definitions import ECU_IDENTIFICATION_TABLE, BAUDRATES, Routine, AccessLevel, ADAPTIVE_VALUE_OPTIONS
 from gkflasher import strip
 from _version import __version__
 from flasher.lineswap import generate_sie, generate_bin, set_gui_log_handler as set_lineswap_log_handler
@@ -34,6 +36,11 @@ from flasher.kernel import KERNEL_TIMING, available_filename
 from flasher.progress import Progress as TransferProgress, transfer_summary
 
 BUS_NAMES = {Bus.KLINE: 'K-Line', Bus.CANBUS: 'CAN bus'}
+SERIAL_ADAPTERS = (
+	('vag_kcan', 'VAG K+CAN Commander adapter', VagKCanDevice),
+	('obdlink', 'OBDLink SX adapter', ObdLinkDevice),
+	('elm327', 'ELM327 adapter', Elm327Device),
+)
 
 
 def configure_appearance(app):
@@ -137,7 +144,12 @@ class InterfaceDiscoveryWorker(QRunnable):
 
     @pyqtSlot()
     def run(self):
-        self.signals.result.emit(discover({Bus.KLINE, Bus.CANBUS}))
+        try:
+            devices = discover({Bus.KLINE, Bus.CANBUS})
+        except Exception as error:
+            logging.warning('Could not refresh interfaces: %s', error)
+            devices = None
+        self.signals.result.emit(devices)
 
 class ManifoldWarningBackground(QObject):
 	'''Paints a "DANGER TO MANIFOLD" warning behind the log text while the MTOS tab is active.'''
@@ -196,6 +208,7 @@ class Ui(QtWidgets.QMainWindow):
 	def __init__(self):
 		super(Ui, self).__init__()
 		self._operation_running = False
+		self._operation_interface = None
 		self.load_ui()
 		self.previous_baudrate = False
 		self.interfacesBox.currentIndexChanged.connect(self.update_baudrate_state)
@@ -245,14 +258,23 @@ class Ui(QtWidgets.QMainWindow):
 			x += checkbox.width() + 4
 		self.manifold_warning = ManifoldWarningBackground(self.logOutput, self.tabWidget, self.tab_mtos)
 		self.thread_manager = QThreadPool()
+		self.thread_manager.setMaxThreadCount(max(2, self.thread_manager.maxThreadCount()))
 		self.setWindowTitle('GKFlasher [{}]'.format(__version__))
 		self.show()
 		
-		# Seperate thread to run the interface discovery process.
+		# OS device notifications trigger passive discovery, including during operations.
 		self.interfacesBox.addItem("Discovering interfaces...")
-		self.interface_discovery_worker = InterfaceDiscoveryWorker()
-		self.interface_discovery_worker.signals.result.connect(self.populate_interfaces)
-		self.thread_manager.start(self.interface_discovery_worker)
+		self._adapter_timing_checked = set()
+		self.interfacesBox.currentIndexChanged.connect(self.check_adapter_timing)
+		self.interfacesBox.setContextMenuPolicy(Qt.CustomContextMenu)
+		self.interfacesBox.customContextMenuRequested.connect(self.interface_menu)
+		self.interfacesBox.setToolTip('Right-click a serial interface to select its adapter type.')
+		self._discovery_running = False
+		self._refresh_pending = False
+		self._interface_signature = None
+		self.interface_events = InterfaceEvents(self)
+		self.interface_events.changed.connect(self.refresh_interfaces)
+		self.refresh_interfaces()
 
 		# Timer animation that updates the progress bar every 200 milliseconds.
 		self.validation_timer = QTimer(self)
@@ -281,7 +303,7 @@ class Ui(QtWidgets.QMainWindow):
 		self.flashingCalibrationBtn.clicked.connect(lambda: self.click_handler(self.flash_calibration))
 		self.flashingProgramBtn.clicked.connect(lambda: self.click_handler(self.flash_program))
 		self.flashingFullBtn.clicked.connect(lambda: self.click_handler(self.flash_full))
-		self.flashingClearAVBtn.clicked.connect(lambda: self.click_handler(self.clear_adaptive_values))
+		self.flashingClearAVBtn.clicked.connect(self.handler_clear_adaptive_values)
 		self.flashingResetTransmissionBtn.clicked.connect(lambda: self.click_handler(self.reset_transmission_configuration))
 		self.flashingResetTCSBtn.clicked.connect(lambda: self.click_handler(self.reset_tcs_configuration))
 		self.flashingClearDtcsBtn.clicked.connect(lambda: self.click_handler(self.clear_dtcs))
@@ -321,6 +343,7 @@ class Ui(QtWidgets.QMainWindow):
 			self.log_signal.emit('[!] An operation is already running. Wait for it to finish before starting another.')
 			return
 		self._operation_running = True
+		self._operation_interface = self.interfacesBox.currentData()
 		worker = Worker(callback)
 		worker.signals.log.connect(self.log)
 		worker.signals.progress.connect(self.progress_callback)
@@ -331,6 +354,13 @@ class Ui(QtWidgets.QMainWindow):
 	@pyqtSlot()
 	def _operation_finished (self):
 		self._operation_running = False
+		if self._operation_interface:
+			device, _ = self._operation_interface
+			device.description()
+			if getattr(device, 'version', None):
+				QSettings('OpenGK', 'GKFlasher').setValue(self._interface_version_key(device), device.version)
+		self._operation_interface = None
+		self.update_interface_descriptions()
 
 	def send_notification (self, title: str, body: str) -> None:
 		try:
@@ -366,11 +396,63 @@ class Ui(QtWidgets.QMainWindow):
 
 
 
+	def refresh_interfaces(self):
+		if self._discovery_running:
+			self._refresh_pending = True
+			return
+		self._refresh_pending = False
+		self._discovery_running = True
+		self.interface_discovery_worker = InterfaceDiscoveryWorker()
+		self.interface_discovery_worker.signals.result.connect(self._interfaces_discovered)
+		self.thread_manager.start(self.interface_discovery_worker)
+
+	def closeEvent(self, event):
+		self.interface_events.close()
+		super().closeEvent(event)
+
+	def _interfaces_discovered(self, devices):
+		self._discovery_running = False
+		if devices is not None:
+			signature = [(type(device), getattr(device, 'port', None),
+				getattr(device, 'serial_number', None), device.description(), device.buses)
+				for device in devices]
+			if signature != self._interface_signature:
+				self._interface_signature = signature
+				self.populate_interfaces(devices)
+		if self._refresh_pending:
+			self.refresh_interfaces()
+
+	@staticmethod
+	def _interface_selection_key(selected):
+		if not selected:
+			return None
+		device, bus_type = selected
+		identity = getattr(device, 'port', None) or device.description()
+		if isinstance(device, SerialKLineDevice):
+			identity = device.serial_number or device.port
+		return type(device), identity, bus_type
+
 	def populate_interfaces(self, devices):
+		selected_key = self._interface_selection_key(self.interfacesBox.currentData())
+		self._interface_devices = devices
+		settings = QSettings('OpenGK', 'GKFlasher')
+		configured = []
+		for device in devices:
+			if isinstance(device, SerialKLineDevice):
+				for key, label, adapter in SERIAL_ADAPTERS:
+					if (device.serial_number or device.port) in settings.value('adapters/' + key, [], type=list):
+						device = adapter(device.port, device.manufacturer, device.serial_number,
+							hardware_id=device.hardware_id, product=device.product)
+						break
+			configured.append(device)
+		devices = configured
+		was_blocked = self.interfacesBox.blockSignals(True)
 		self.interfacesBox.clear()
 
 		if len(devices) == 0:
-			self.interfacesBox.addItem('[!] No interfaces found. Connect an adapter and restart.')
+			self.interfacesBox.addItem('[!] No interfaces found. Connect an adapter.')
+			self.interfacesBox.blockSignals(was_blocked)
+			self.update_baudrate_state()
 			return
 
 		# one entry per bus a device supports - not every ECU speaks CAN, so on a device
@@ -378,11 +460,96 @@ class Ui(QtWidgets.QMainWindow):
 		for bus_type in (Bus.KLINE, Bus.CANBUS):
 			for device in devices:
 				if bus_type in device.buses:
+					description = device.description()
+					version = settings.value(self._interface_version_key(device), '', type=str)
+					if version and not getattr(device, 'version', None):
+						description += ' ' + version
 					self.interfacesBox.addItem(
-						'{} ({})'.format(device.description(), BUS_NAMES[bus_type]), (device, bus_type)
+						'{} ({})'.format(description, BUS_NAMES[bus_type]), (device, bus_type)
 					)
+					if version:
+						self.interfacesBox.setItemData(self.interfacesBox.count() - 1,
+							'Adapter version saved from the last connection.', Qt.ToolTipRole)
 
+		for index in range(self.interfacesBox.count()):
+			if self._interface_selection_key(self.interfacesBox.itemData(index)) == selected_key:
+				self.interfacesBox.setCurrentIndex(index)
+				break
+		self.interfacesBox.blockSignals(was_blocked)
 		self.update_baudrate_state()
+
+	@staticmethod
+	def _interface_version_key(device):
+		identity = getattr(device, 'serial_number', None) or getattr(device, 'port', '')
+		return 'adapters/versions/{}/{}'.format(type(device).__name__, identity)
+
+	def update_interface_descriptions(self):
+		# Identification comes from normal operations, never from discovery probes.
+		settings = QSettings('OpenGK', 'GKFlasher')
+		for index in range(self.interfacesBox.count()):
+			selected = self.interfacesBox.itemData(index)
+			if not selected:
+				continue
+			device, bus_type = selected
+			description = device.description()
+			version = getattr(device, 'version', None)
+			if version:
+				settings.setValue(self._interface_version_key(device), version)
+			else:
+				version = settings.value(self._interface_version_key(device), '', type=str)
+				if version:
+					description += ' ' + version
+			if version:
+				self.interfacesBox.setItemText(index, '{} ({})'.format(description, BUS_NAMES[bus_type]))
+				self.interfacesBox.setItemData(index, 'Adapter version saved from the last connection.', Qt.ToolTipRole)
+
+	def interface_menu(self, position):
+		selected = self.interfacesBox.currentData()
+		menu = QtWidgets.QMenu(self)
+		refresh = menu.addAction('Refresh interfaces')
+		actions = {}
+		if not self._operation_running and selected and isinstance(selected[0], SerialKLineDevice):
+			device = selected[0]
+			menu.addSeparator()
+			for key, label, adapter in SERIAL_ADAPTERS:
+				action = menu.addAction(label)
+				action.setCheckable(True)
+				action.setChecked(isinstance(device, adapter))
+				actions[action] = key
+		chosen = menu.exec_(self.interfacesBox.mapToGlobal(position))
+		if chosen == refresh:
+			self.refresh_interfaces()
+			return
+		if chosen not in actions:
+			return
+		settings = QSettings('OpenGK', 'GKFlasher')
+		identity = device.serial_number or device.port
+		for key, label, adapter in SERIAL_ADAPTERS:
+			profiles = settings.value('adapters/' + key, [], type=list)
+			profiles = [item for item in profiles if item != identity]
+			if key == actions[chosen] and chosen.isChecked():
+				profiles.append(identity)
+			settings.setValue('adapters/' + key, profiles)
+		self.populate_interfaces(self._interface_devices)
+		for index in range(self.interfacesBox.count()):
+			candidate = self.interfacesBox.itemData(index)
+			if candidate and candidate[0].port == device.port and candidate[1] == selected[1]:
+				self.interfacesBox.setCurrentIndex(index)
+				break
+
+	def check_adapter_timing(self):
+		selected = self.interfacesBox.currentData()
+		if not selected or self._operation_running or not isinstance(selected[0], SerialKLineDevice):
+			return
+		device = selected[0]
+		identity = device.serial_number or device.port
+		if identity in self._adapter_timing_checked:
+			return
+		self._adapter_timing_checked.add(identity)
+		recommend_adapter_timing(device,
+			lambda message: QMessageBox.question(self, 'Adapter timing', message,
+				QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes,
+			self.log_signal.emit)
 
 
 
@@ -427,7 +594,7 @@ class Ui(QtWidgets.QMainWindow):
 			self.baudratesBox.setItemText(0, 'Desired Baudrate (auto {:g}k)'.format(baudrate / 1000))
 
 	def get_selected_interface (self) -> tuple[DeviceABC, Bus]:
-		selected = self.interfacesBox.currentData()
+		selected = self._operation_interface if self._operation_running else self.interfacesBox.currentData()
 		if not selected:
 			raise IndexError
 		return selected
@@ -497,7 +664,7 @@ class Ui(QtWidgets.QMainWindow):
 			except GkbusException as e:
 				log_callback.emit('[!] Failed to close the port. This shouldn\'t affect operation. Please report to OpenGK: {}'.format(str(e)))
 
-	def _initialize_ecu (self, log_callback, desired_baudrate=None, p4_min=0.001) -> ECU:
+	def _initialize_ecu (self, log_callback, desired_baudrate=None, p4_min=0.001, programming=False) -> ECU:
 		self._close_bus(log_callback)
 
 		try:
@@ -521,7 +688,7 @@ class Ui(QtWidgets.QMainWindow):
 		# opened here rather than by the transport, so the channel outlives the KWP2000 session
 		# (RSW switches to CCP on it). Closed by _close_bus() along with the device
 		channel.open()
-		configure_serial_kline(channel, p4_min=p4_min)
+		configure_kline(channel, p4_min=p4_min)
 
 		self.bus = kwp2000.Kwp2000Protocol(transport)
 		self.bus.transport.set_timeout(KWP_RESPONSE_TIMEOUT)
@@ -535,17 +702,9 @@ class Ui(QtWidgets.QMainWindow):
 		if not desired_baudrate.index:
 			desired_baudrate = DesiredBaudrate(index=None, baudrate=10400)
 			log_callback.emit('[*] Trying to start diagnostic session')
-			self.bus.execute(StartDiagnosticSession(DiagnosticSession.FLASH_REPROGRAMMING))
 		else:
 			log_callback.emit('[*] Trying to start diagnostic session with baudrate {}'.format(desired_baudrate.baudrate))
-			try:
-				self.bus.execute(desired_baudrate.session_command(DiagnosticSession.FLASH_REPROGRAMMING))
-				self.bus.transport.channel.set_baudrate(desired_baudrate.baudrate)
-			except TimeoutException:
-				# it's possible that the ecu is already running at the desired baudrate - let's check
-				self.bus.transport.channel.reset_buffers()
-				self.bus.transport.channel.set_baudrate(desired_baudrate.baudrate)
-				self.bus.execute(desired_baudrate.session_command(DiagnosticSession.FLASH_REPROGRAMMING))
+		start_flash_session(self.bus, desired_baudrate)
 
 		if automatic_baudrate:
 			# Use the ECU's shorter timing for startup identification as well.
@@ -566,7 +725,7 @@ class Ui(QtWidgets.QMainWindow):
 			ecu.set_bus(self.bus)
 		
 		if automatic_baudrate:
-			desired_baudrate = discover_baudrate(ecu, log_callback.emit)
+			desired_baudrate = discover_baudrate(ecu, log_callback.emit, programming=programming)
 			log_callback.emit('[*] Set timing parameters to maximum')
 			if not negotiate_timing(self.bus):
 				log_callback.emit('[!] Not supported on this ECU!')
@@ -579,13 +738,17 @@ class Ui(QtWidgets.QMainWindow):
 		
 		return ecu
 
-	def initialize_ecu (self, log_callback, desired_baudrate=None, p4_min=0.001) -> ECU:
+	def initialize_ecu (self, log_callback, desired_baudrate=None, p4_min=0.001, programming=False) -> ECU:
 		try:
-			ecu = self._initialize_ecu(log_callback, desired_baudrate=desired_baudrate, p4_min=p4_min)
+			ecu = self._initialize_ecu(log_callback, desired_baudrate=desired_baudrate, p4_min=p4_min, programming=programming)
 			if ecu:
 				return ecu
 		except TimeoutException:
 			message = '[!] Timeout! Check the ECU connection and selected baudrate.'
+		except OpeningChannelException as exc:
+			message = '[!] Could not initialize interface: {}'.format(exc)
+		except ChannelException:
+			message = '[!] Timeout! Try again. Maybe the ECU isn\'t connected properly?'
 		except ECUIdentificationException:
 			message = '[!] Failed to identify ECU! Please select it from the dropdown and try again.'
 		except Exception as exc:
@@ -970,7 +1133,7 @@ class Ui(QtWidgets.QMainWindow):
 		self.log('[*] Done!')
 
 	def flash_calibration (self, progress_callback, log_callback):
-		ecu = self.initialize_ecu(log_callback)
+		ecu = self.initialize_ecu(log_callback, programming=True)
 		
 		if (ecu == False):
 			self._close_bus(log_callback)
@@ -981,7 +1144,7 @@ class Ui(QtWidgets.QMainWindow):
 		self.disconnect_ecu(ecu)
 
 	def flash_program (self, progress_callback, log_callback):
-		ecu = self.initialize_ecu(log_callback)
+		ecu = self.initialize_ecu(log_callback, programming=True)
 		
 		if (ecu == False):
 			self._close_bus(log_callback)
@@ -992,7 +1155,7 @@ class Ui(QtWidgets.QMainWindow):
 		self.disconnect_ecu(ecu)
 
 	def flash_full (self, progress_callback, log_callback):
-		ecu = self.initialize_ecu(log_callback)
+		ecu = self.initialize_ecu(log_callback, programming=True)
 		
 		if (ecu == False):
 			self._close_bus(log_callback)
@@ -1002,16 +1165,60 @@ class Ui(QtWidgets.QMainWindow):
 		self.gui_flash_eeprom(ecu, input_filename=filename, flash_calibration=True, flash_program=True, log_callback=log_callback, progress_callback=progress_callback)
 		self.disconnect_ecu(ecu)
 
-	def clear_adaptive_values (self, progress_callback, log_callback):
+	def handler_clear_adaptive_values (self):
+		if self._operation_running:
+			self.log_signal.emit('[!] An operation is already running. Wait for it to finish before starting another.')
+			return
+
+		dialog = QtWidgets.QDialog(self)
+		dialog.setObjectName('adaptiveValuesDialog')
+		dialog.setWindowTitle('Clear adaptive values')
+		layout = QtWidgets.QVBoxLayout(dialog)
+		layout.addWidget(QtWidgets.QLabel('Select the adaptive values to clear.', dialog))
+		checkboxes = {}
+		all_identifier = ADAPTIVE_VALUE_OPTIONS['all'][0]
+		for identifier, label in ADAPTIVE_VALUE_OPTIONS.values():
+			checkbox = QtWidgets.QCheckBox('Clear all' if identifier == all_identifier else label, dialog)
+			layout.addWidget(checkbox)
+			checkboxes[identifier] = checkbox
+		checkboxes[all_identifier].setChecked(True)
+		buttons = QtWidgets.QDialogButtonBox(
+			QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel, parent=dialog)
+		clear_button = buttons.button(QtWidgets.QDialogButtonBox.Ok)
+		clear_button.setText('Clear selected')
+		buttons.accepted.connect(dialog.accept)
+		buttons.rejected.connect(dialog.reject)
+		layout.addWidget(buttons)
+
+		def selection_changed(identifier, checked):
+			if checked:
+				if identifier == all_identifier:
+					for other_identifier, checkbox in checkboxes.items():
+						if other_identifier != all_identifier:
+							checkbox.setChecked(False)
+				else:
+					checkboxes[all_identifier].setChecked(False)
+			clear_button.setEnabled(any(checkbox.isChecked() for checkbox in checkboxes.values()))
+
+		for identifier, checkbox in checkboxes.items():
+			checkbox.toggled.connect(partial(selection_changed, identifier))
+		if dialog.exec_() == QtWidgets.QDialog.Accepted:
+			identifiers = tuple(identifier for identifier, checkbox in checkboxes.items() if checkbox.isChecked())
+			self.click_handler(partial(self.clear_adaptive_values, identifiers))
+		dialog.deleteLater()
+
+	def clear_adaptive_values (self, identifiers, progress_callback, log_callback):
 		ecu = self.initialize_ecu(log_callback)
 		
 		if (ecu == False):
 			self._close_bus(log_callback)
 			return
 
-		log_callback.emit('[*] Clearing adaptive values.. ')
-		ecu.clear_adaptive_values()
-		log_callback.emit('Done! Turn off ignition for 10 seconds to apply changes.')
+		for identifier in identifiers:
+			label = next(label for value, label in ADAPTIVE_VALUE_OPTIONS.values() if value == identifier)
+			log_callback.emit('[*] Clearing adaptive values: {}'.format(label))
+			ecu.clear_adaptive_values(identifier)
+		log_callback.emit('[*] Done! Turn off ignition for 10 seconds to apply changes.')
 		self.disconnect_ecu(ecu)
 
 	def clear_dtcs (self, progress_callback, log_callback):
@@ -1609,7 +1816,7 @@ class Ui(QtWidgets.QMainWindow):
 		channel = None
 		try:
 			channel = device.kline(baudrate=baudrate or 57600, timing=KERNEL_TIMING)
-			channel.open()
+			channel.open_bootstrap()
 			bsl.bsl_handler(channel, mode, image_filename=filename if mode == 'write' else None,
 				output_filename=output_filename, driver=driver, confirm=confirm,
 				skip_verify=skip_verify, skip_backup=skip_backup, force=force, auto_baudrate=baudrate is None,
@@ -1870,9 +2077,8 @@ class Ui(QtWidgets.QMainWindow):
 		attach_hint = 'python gkflasher.py -p {} -i <this adapter> --mtos --mtos-mode {} --mtos-attach{}'.format(
 			'canbus' if isinstance(ecu.bus.transport, Kwp2000OverCanTransport) else 'kline', mode,
 			' --mtos-payload "{}"'.format(filename) if mode in WRITE_MODES else '')
-		if isinstance(ecu.bus.transport, Kwp2000OverKLineTransport):
+		if isinstance(ecu.bus.transport, Kwp2000OverKLineTransport) and options['baudrate'] is not None:
 			attach_hint += ' --desired-baudrate 0x06 --session-baudrate {}'.format(options['baudrate'])
-
 
 		try:
 			mtos_handler(
@@ -1897,6 +2103,9 @@ def packet2hex (packet: RawPacket) -> str:
 	return parsed
 
 if __name__ == "__main__":
+	helper_status = run_latency_helper(sys.argv[1:])
+	if helper_status is not None:
+		sys.exit(helper_status)
 	# Render at the display's resolution instead of scaling a low-resolution window.
 	QtWidgets.QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
 	QtWidgets.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)

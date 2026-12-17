@@ -1,6 +1,6 @@
 ; OpenGK AM29Fx bottom-boot sector flash driver, shared by I4 and V6 builds.
 ; Data/command constants and status-bit tests select the board wiring.
-; both variants reproduce the bundled driver binaries.
+; The I4 source includes the watchdog-safe erase poll used by BSL and MTOS.
 ; Helpers occupy 0xF600; the register-call entry is fixed at 0xF640.
 ; Flash writes use CS1 (0x40xxxx), reads use CS0 (0x80xxxx). Program addresses and
 ; sizes must be word-aligned. Existing status/error behavior is preserved.
@@ -65,6 +65,19 @@ ResetFlash PROC FAR
 ResetFlash ENDP
 
 FlashHelpers ENDS
+
+IF CROSSED_DATA_LINES
+; MTOS enters with the watchdog running. Keep the erase poll active while
+; waiting for flash DQ7. Use the reserved helper space to retain driver offsets.
+EraseWatchdog SECTION CODE AT 0F630H
+ReadEraseStatus PROC NEAR
+    SRVWDT
+    EXTS R2,#1
+    MOV R5,[R1]
+    RET
+ReadEraseStatus ENDP
+EraseWatchdog ENDS
+ENDIF
 
 FlashDriver SECTION CODE AT 0F640H
 ; R8 selects the operation; preserve R0..R7 and return status in R15.
@@ -190,8 +203,13 @@ WaitErase:
     JMP cc_uc,RestoreRegisters
 
 CheckEraseReady:
+IF CROSSED_DATA_LINES
+    CALLR ReadEraseStatus
+    NOP                         ; retain the following instruction addresses
+ELSE
     EXTS R2,#1
     MOV R5,[R1]
+ENDIF
 IF CROSSED_DATA_LINES
 ; I4 AD6 carries flash DQ7 (erase ready). AD5 carries DQ14, not a ready flag.
 ; ST labs bugfix for M29Fx chips.
