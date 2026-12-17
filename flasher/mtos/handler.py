@@ -10,8 +10,8 @@ from gkbus.protocol import kwp2000
 from . import kernel as mtos_kernel
 from ..progress import transfer_summary
 from ..kernel import KERNEL_ASSET, KERNEL_STARTED, Kernel, KernelError, KernelLink, Progress, enter, identification, load_asset, read_partial
-from ..ecu import ECU, enable_security_access, request_security_seed, end_diagnostic_session, configure_serial_kline
-from .asm import (
+from ..ecu import ECU, enable_security_access, request_security_seed, end_diagnostic_session, configure_kline
+from .payloads import (
 	build_blob,
 	crc16_mtos,
 	KLINE_HELLO,
@@ -306,15 +306,8 @@ def _read_fast_memory(ecu, signature, mtos_key, address, length, log_callback=No
 			fast_marker=b'MTRD', acknowledge=False, baudrate=baudrate)
 		log('[*] Reading memory at {} baud'.format(baudrate), log_callback)
 		progress = Progress(progress_callback, length, 'Reading memory')
-		data = bytearray()
-		while len(data) < length:
-			channel.write(b'\xA5')
-			size = min(MTOS_TRANSFER_SIZE, length - len(data))
-			data.extend(channel.read(size, timeout=2))
-			progress(len(data))
-		stored_crc = int.from_bytes(channel.read(2, timeout=2), 'little')
-		if crc16_mtos(data, seed=0xFFFF) != stored_crc:
-			raise IOError('MTOS memory read CRC mismatch; no BIN saved')
+		from .stream import receive
+		data = receive(channel, length, MTOS_TRANSFER_SIZE, progress)
 		log(transfer_summary('Read', len(data), progress.started_at), log_callback)
 		return bytes(data)
 	finally:
@@ -382,7 +375,7 @@ def run_loader (ecu: ECU, signature: bytes, stage2: bytes, mtos_key: int | None 
 
 def launch_kernel (ecu: ECU, signature: bytes, mtos_key: int | None = None, log_callback=None, progress_callback=None, baudrate: int | None = None):
 	'''Turn the ECU over to the OpenGK kernel: the loader, then the kernel as its
-	second stage (asm.payload_bsl_kernel_shim). Returns the channel, with
+	second stage (payloads.payload_bsl_kernel_shim). Returns the channel, with
 	the kernel answering at the selected rate and kernel timing set.
 
 	The firmware never comes back from this - the session has to end with the
@@ -539,6 +532,9 @@ def mtos_handler (ecu: ECU, mtos_key: int, mode: str = 'hello',
                   payload_filename: str = None, address: int = 0x000000, length: int = 0x40,
                   output_filename: str | None = None, confirm_callback=cli_confirm, warn_check=cli_warn_check,
                   attach_hint: str | None = None, skip_verify: bool = False, skip_backup: bool = False, force: bool = False, override_safety_checks: bool = False, log_callback=None, progress_callback=None, baudrate: int | None = None):
+	if not getattr(ecu.bus.transport.channel, 'supports_ram_loader', True):
+		log('[!] This interface does not support MTOS RAM loaders', log_callback)
+		return False
 	if mtos_key is None:
 		log('[!] MTOS requires a key (e.g. 0x2d381c78)', log_callback)
 		return
@@ -567,7 +563,7 @@ def mtos_handler (ecu: ECU, mtos_key: int, mode: str = 'hello',
 	if isinstance(channel, KLineChannel) and channel.get_baudrate() == 10400:
 		# At startup speed, send complete frames: per-byte USB echo waits can exceed P4.
 		channel.reset_timing()
-		configure_serial_kline(channel, p4_min=0)
+		configure_kline(channel, p4_min=0)
 	siemens_unlock(ecu, mtos_key, log_callback=log_callback)
 
 	signature = read_signature(ecu)

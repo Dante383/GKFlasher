@@ -2,11 +2,11 @@
 MTOS full flash: the OpenGK kernel and the I4 flash driver (kernel.py), run on a live SIMK43.
 
 The MTOS loader streams a short prologue plus the OpenGK kernel into XRAM
-(asm.payload_bsl_kernel_shim). From then on the ECU speaks the BSL protocol over the
-K-line at 750 kbaud after the loader's handshake. What's different from the BSL: the firmware
+(payloads.payload_bsl_kernel_shim). From then on the ECU speaks the BSL protocol over the
+K-line at the selected baudrate after the loader's handshake. What's different from BSL: the firmware
 set the bus up, but its flash write strobe isn't where the driver writes, and the
-watchdog is running and can't be stopped - the driver is patched to service it while it
-waits for an erase (asm.patch_driver_watchdog).
+watchdog is running and cannot be stopped. The shared I4 driver services it
+while it waits for an erase.
 
 The firmware never gets the CPU back: a session ends with the kernel's software reset.
 If anything goes wrong once the flash has been touched, the kernel is left running so
@@ -14,13 +14,11 @@ the host can attach to it again (--mtos-attach) rather than rebooting a half wri
 flash.
 '''
 import time
-from dataclasses import replace
 
 from ..kernel import (
-	CHIPS, Chip, DRIVER_I4, FLASH_READ_BASE, Flash, Kernel, KernelError, KernelLink, identification, log, read_flash,
+	CHIPS, Chip, DRIVER_I4, FLASH_READ_BASE, Flash, Kernel, KernelError, KernelLink, log, read_flash,
 	run_session as run_kernel_session, write_flash,
 )
-from .asm import patch_driver_watchdog
 from ..ecu import calibration_identification, identify_ecu_image, identify_ecu_layout, ECUIdentificationException
 from ..memory import prepare_flash_payloads
 from ecu_definitions import ECU_IDENTIFICATION_TABLE
@@ -34,7 +32,6 @@ IMAGE_SIZES = (0x80000, 0x100000)
 ADDRSEL1 = 0xFE18
 ADDRSEL1_DRIVER = 0x4008
 
-MTOS_DRIVER = replace(DRIVER_I4, patch=patch_driver_watchdog)
 
 # SA0 holds the reset vector and the boot code - all of it up to ca663056. ca663057
 # moved most of it to boot2 in SA3, where its reset vector jumps; on older firmware SA3
@@ -126,9 +123,10 @@ def prepare (kernel: Kernel, signature: bytes | None = None, allow_blank: bool =
 
 	if compressed:
 		from ..lzss import CompressedFlash
-		flash = CompressedFlash(kernel, MTOS_DRIVER)
+		flash = CompressedFlash(kernel, DRIVER_I4)
 	else:
-		flash = Flash(kernel, MTOS_DRIVER)
+		flash = Flash(kernel, DRIVER_I4)
+	flash.stream_reads = getattr(kernel.link.channel, 'prefer_streaming_reads', False)
 	flash.upload()
 	chip = flash.identify(SUPPORTED_CHIPS)
 	mirror_base = 0x80000 if chip.size == 0x80000 else 0

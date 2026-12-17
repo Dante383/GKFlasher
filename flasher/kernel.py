@@ -5,7 +5,7 @@ them: reading, and writing the whole external flash - the boot sectors included.
 The same kernel runs two ways, and only how it starts differs:
 
 * BSL (bsl.py): the C167's boot ROM loads it, with the ECU held in boot mode.
-* MTOS (mtos.py, mtos_kernel.py): the running firmware loads it over KWP2000.
+* MTOS (mtos/handler.py): the running firmware loads it over KWP2000.
 
 From then on it's this module: the kernel's protocol, a flash driver uploaded next to it
 to identify, erase and program the chip, and the jobs.
@@ -19,7 +19,6 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable
 
 from .progress import Progress, transfer_summary
 from .ecu import calibration_identification, identify_ecu_image, ECUIdentificationException
@@ -77,17 +76,26 @@ DRIVER_LAST_SECTOR = 18
 REPLY_BUDGET = 0.15
 
 ACK_TIMEOUT = 1.0
+RECOVERY_TIMEOUT = 5.0
 ERASE_TIMEOUT = 30.0
 SECTOR_ATTEMPTS = 3
 TRANSFER_ATTEMPTS = 3
-
-# where SIMK43 firmware keeps its identification (ca66...)
 
 # while the host talks to the kernel: no gaps needed, short frames on J2534
 KERNEL_TIMING = KLineTiming(p1_max=5.0, p3_min=0.0, p4_min=0.0)
 
 
 class KernelError(Exception):
+	pass
+
+
+class KernelChecksumError(KernelError):
+	'''A complete read exchange failed its data checksum; command framing is intact.'''
+	pass
+
+
+class KernelLostError(KernelError):
+	'''Recovery failed; do not repeat it during session cleanup.'''
 	pass
 
 
@@ -217,7 +225,7 @@ class KernelLink:
 
 	@property
 	def read_block_size(self):
-		return read_block_size(self.rate)
+		return min(read_block_size(self.rate), getattr(self.channel, 'max_read_size', PROGRAM_BLOCK))
 
 	def synchronize(self):
 		'''Transport-level recovery, when the link has its own framing.'''
@@ -241,6 +249,8 @@ class KernelLink:
 				self.channel._port().write(chunk)
 				echo = self.read(len(chunk), len(chunk) * 10 / self.channel.get_baudrate() + 0.5)
 				if check_echo and echo != chunk:
+					if chunk == b'\x00' and not echo:
+						raise KernelError('Timeout! Check the ECU connection and selected baudrate.')
 					raise KernelError('K-line echo mismatch: sent {}, got {}'.format(chunk.hex(' '), echo.hex(' ')))
 			if progress is not None:
 				progress(start + len(chunk))
@@ -422,7 +432,7 @@ class Kernel:
 			raise KernelError('{} failed (ends with {:02x})'.format(what, reply[-1]))
 		data = reply[:-1]
 		if self.checksum() != xor_checksum(data):
-			raise KernelError('{}: checksum mismatch'.format(what))
+			raise KernelChecksumError('{}: checksum mismatch'.format(what))
 		return data
 
 	def call (self, address: int, registers: list, timeout: float = 2.0) -> list:
@@ -457,8 +467,8 @@ class Kernel:
 
 		Not covered: a CALL that got part of its address (bytes lost on the line)
 
-		:param timeout: optional recovery limit for startup checks. Normal transfer
-			recovery keeps the complete block-filling procedure when omitted.
+		:param timeout: optional recovery limit. Interrupted writes can omit it
+			to retain the complete block-filling procedure.
 		'''
 		deadline = time.monotonic() + timeout if timeout is not None else None
 		self.link.synchronize()
@@ -488,10 +498,14 @@ class Kernel:
 	def arm_trap (self) -> None:
 		self.write_word(RESYNC_TRAP, RETS)
 
-	def recover (self) -> None:
+	def recover (self, timeout: float | None = RECOVERY_TIMEOUT) -> None:
 		self.log('[*] Getting back in sync with the kernel')
-		if not self.resync():
-			raise KernelError('Lost the kernel')
+		try:
+			if self.resync(timeout=timeout):
+				return
+		except KernelError as e:
+			raise KernelLostError('Lost the kernel') from e
+		raise KernelLostError('Lost the kernel')
 
 	# -- memory --------------------------------------------------------------
 
@@ -507,22 +521,25 @@ class Kernel:
 				except KernelError as e:
 					if attempt == TRANSFER_ATTEMPTS - 1:
 						raise
-					self.log('\n[!] {}, retrying'.format(e))
-					self.recover()
+					self.log('[!] {}, retrying'.format(e))
+					if not isinstance(e, KernelChecksumError):
+						self.recover()
 			if progress:
 				progress(done + len(out))
 		return bytes(out)
 
 	def write_memory (self, address: int, data: bytes) -> None:
-		for attempt in range(TRANSFER_ATTEMPTS):
-			try:
-				self.write_block(address, data)
-				return
-			except KernelError as e:
-				if attempt == TRANSFER_ATTEMPTS - 1:
-					raise
-				self.log('\n[!] {}, retrying'.format(e))
-				self.recover()
+		maximum = getattr(self.link.channel, 'max_write_size', len(data) or 1)
+		for start in range(0, len(data), maximum):
+			for attempt in range(TRANSFER_ATTEMPTS):
+				try:
+					self.write_block(address + start, data[start:start + maximum])
+					break
+				except KernelError as e:
+					if attempt == TRANSFER_ATTEMPTS - 1:
+						raise
+					self.log('[!] {}, retrying'.format(e))
+					self.recover(timeout=None)
 
 
 # -- flash ------------------------------------------------------------------
@@ -570,11 +587,9 @@ class Driver:
 	name: str
 	asset: str
 	crossed: bool
-	patch: Callable[[bytes], bytes] | None = None
 
 	def code (self) -> bytes:
-		code = load_asset(self.asset)
-		return self.patch(code) if self.patch else code
+		return load_asset(self.asset)
 
 	def uncross (self, value: int) -> int:
 		return forward_lookup(value) if self.crossed else value
@@ -591,6 +606,7 @@ class Flash:
 	'''
 	buffer_address = DATA_BUFFER
 	program_block_size = PROGRAM_BLOCK
+	stream_reads = False
 
 	def __init__ (self, kernel: Kernel, driver: Driver, chip: Chip | None = None) -> None:
 		self.kernel = kernel
@@ -602,8 +618,8 @@ class Flash:
 
 	def upload (self) -> None:
 		code = self.driver.code()
-		self.log('[*] Uploading the {} flash driver ({} bytes{}) to 0x{:04X}'.format(
-			self.driver.name, len(code), ', patched' if self.driver.patch else '', DRIVER_ADDRESS))
+		self.log('[*] Uploading the {} flash driver ({} bytes) to 0x{:04X}'.format(
+			self.driver.name, len(code), DRIVER_ADDRESS))
 		self.kernel.write_memory(DRIVER_ADDRESS, code)
 		if self.kernel.read_memory(DRIVER_ADDRESS, len(code)) != code:
 			raise KernelError('The flash driver reads back different')
@@ -643,6 +659,9 @@ class Flash:
 	def read (self, label: str) -> bytes:
 		progress = Progress(self.kernel.progress_callback, self.chip.size, label)
 		try:
+			if self.stream_reads:
+				from .mtos.stream import read_memory
+				return read_memory(self.kernel, FLASH_READ_BASE, self.chip.size, progress)
 			return self.kernel.read_memory(FLASH_READ_BASE, self.chip.size, progress)
 		finally:
 			progress.finish()
@@ -709,9 +728,11 @@ class Flash:
 					written = kernel.read_memory(FLASH_READ_BASE + offset, size, progress, done=size) if verify else None
 				finally:
 					progress.finish()
+			except KernelLostError:
+				raise
 			except KernelError as e:
 				self.log('[!] SA{}: {}'.format(number, e))
-				kernel.recover()
+				kernel.recover(timeout=None)
 				continue
 
 			if not verify:
@@ -904,7 +925,7 @@ def run_session (kernel: Kernel, job, reset_when_done: bool, attached: bool = Fa
 				if attach_hint:
 					kernel.log('[!] and run: {}'.format(attach_hint))
 			elif reset_when_done:
-				if not isinstance(e, KeyboardInterrupt) and _reset(kernel, resync=not isinstance(e, KernelAbort)):
+				if not isinstance(e, (KeyboardInterrupt, KernelLostError)) and _reset(kernel, resync=not isinstance(e, KernelAbort)):
 					kernel.log('[*] The flash wasn\'t touched, the ECU was reset')
 					return False
 				kernel.log('[!] The flash wasn\'t touched: switch the ECU off and on again')

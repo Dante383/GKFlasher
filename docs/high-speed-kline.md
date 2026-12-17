@@ -1,38 +1,55 @@
-# OpenGK high-speed K-Line
+# K-Line baudrate selection
 
-OpenGK firmware with the 125k baud preset and fast KWP echo handler supports:
+Leave **Desired Baudrate** on **automatic** in the GUI, or omit
+`--desired-baudrate` in the CLI. GKFlasher connects at 10400 baud, identifies
+the ECU and selects a supported faster rate.
 
-```powershell
-python gkflasher.py --protocol kline --interface COM69 --desired-baudrate 0x05 --read-calibration
+The available speed depends on the ECU firmware and adapter. OpenGK firmware
+can support rates up to 750000 baud. Stock firmware can have a lower limit.
+Discovery does not patch the firmware.
+
+## Manual selection
+
+```console
+python gkflasher.py --protocol kline --interface COM3 --desired-baudrate 0x05 --read-calibration
 ```
 
-Serial requests use echo pacing by default, and timing negotiation retains a
-10 ms minimum between requests. `--kline-p4-min` remains available for an
-explicit override. The updated OpenGK firmware is required for the 125000-baud
-preset; unmodified CA663057 uses a different physical rate.
+| Selector | Rate |
+|---|---|
+| `0x01` | 10400 baud |
+| `0x02` | 19231 baud |
+| `0x03` | 39474 baud |
+| `0x04` | 57692 baud |
+| `0x05` | 125000 baud |
+| `0x06` | Custom rate |
 
-The matching custom boot receiver and gkbus serial burst support also accelerate
-`--flash-calibration` and `--flash-program`. GKFlasher checks the receiver's
-capability before erasing; ordinary speeds and other firmware keep the normal
-write path. The matching custom receiver is required: host pacing alone cannot
-fix an older receiver that blocks boot housekeeping at 10400 baud.
-After erase, download setup uses the channel's normal turnaround interval;
-bulk transfers resume the negotiated timing. This applies equally to GUI and CLI.
-Bench transfers reached about 5,500 B/s writing and 5,050 B/s reading at 125k.
-KWP completion messages time erase and transfer, stopping before the final
-`0x02` verification routine. The result is displayed after verification succeeds.
+For normal KWP with compatible firmware, provide the custom rate explicitly:
 
-For MTOS, start at 10400 baud and use `--mtos-mode read-calibration` or choose
-`read-calibration` in the GUI's MTOS tab. The stream uses the selected Desired
-Baudrate and checks CRC16 before saving. Add `--desired-baudrate 0x06` for 750000
-baud; MTOS does not require a firmware high-speed KWP selector.
+```console
+python gkflasher.py --protocol kline --interface COM3 --desired-baudrate 0x06 --session-baudrate 750000 --read-calibration
+```
 
+A preset can use a different physical rate on some firmware.
+`--session-baudrate` overrides the host rate for the selected preset.
+Use this only when you know the ECU's actual rate.
 
-MTOS `read`, `fullflash` and `flash-calibration` support matching 4/8 Mbit BINs.
-The MTOS modes and write options are shared by CLI and GUI. MTOS and BSL write
-checkboxes have CLI equivalents: `--skip-backup`, `--force-write`, and
-`--no-verify` (also `--skip-verify`).
+## MTOS, RSW and BSL
 
-MTOS also offers `--override-safety-checks` / **Override BIN checks** to allow
-unrecognized BIN identifiers. Size, reset-vector and hardware checks remain.
-Temporary OpenGK definitions cover complete 512 KiB and 1 MiB images.
+MTOS and K-Line RSW select their RAM-loader rate separately from the initial
+diagnostic rate. They use automatic selection by default.
+For these modes, `--desired-baudrate 0x06` selects 750000 baud unless
+`--session-baudrate` supplies another rate.
+
+BSL uses its own **Automatic** setting. Use `--bsl-baudrate` for a manual rate.
+See [BSL](bsl.md), [MTOS](mtos.md) and [RSW](rsw.md).
+
+## Request pacing
+
+GKFlasher applies the request timing needed by each backend. J2534 adapters
+round a positive byte-gap request up to their timing resolution.
+For an explicit override, use `--kline-p4-min` in milliseconds.
+Keep the default unless you need to change pacing for a specific ECU.
+
+If a manual rate gives timeout, echo or checksum errors, return to automatic
+or select a lower rate. A short discovery check does not guarantee that every
+long read or write will remain reliable.

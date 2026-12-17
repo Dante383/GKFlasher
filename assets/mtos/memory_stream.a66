@@ -1,4 +1,4 @@
-; MTOS calibration reader for the 24 MHz C167, BRS=0.
+; Flow-controlled memory reader for MTOS and OpenGK kernel calls, BRS=0.
 ; MTRD at startup baud; A5 authorizes each block. CRC16/Modbus LE follows data.
 ; Preserve registers/UART. No flash writes. Firmware ends the MTOS session.
 $MOD167
@@ -8,7 +8,10 @@ LENGTH EQU 0H                 ; zero in the 16-bit counter means 65536 bytes
 ENTRY_RELOAD EQU 47H         ; 10400-baud handshake even if firmware resets S0BG
 BAUD_RELOAD EQU 5H            ; default transfer rate: 125000 baud
 BLOCK_SIZE EQU 0F0H            ; leave room for the ACK echo in the adapter FIFO
-MTOS SECTION CODE AT 0C014H
+CODE_ADDRESS EQU 0C014H       ; also callable from the RAM kernel at another address
+; Kernel calls pass offset/page/length/reload in R8..R11 and block size in R13.
+KERNEL_CALL EQU 0
+MTOS SECTION CODE AT CODE_ADDRESS
 Main PROC FAR
     PUSH R1
     PUSH R2
@@ -19,33 +22,46 @@ Main PROC FAR
     PUSH R7
     PUSH S0TIC
     PUSH S0RIC
-    PUSH S0BG
+    ; S0BG reads the running counter, not the configured reload. Restore the
+    ; known entry value so repeated calls keep the caller's UART rate intact.
+IF KERNEL_CALL
+    MOV R2,R11
+ELSE
+    MOV R2,ParamEntryReload
+ENDIF
+    PUSH R2
     PUSH S0CON
     PUSH R12
     BCLR S0RIE
     BCLR S0TIE
-    MOV S0BG,#ENTRY_RELOAD
-    MOVB RL1,#'M'
-    CALLS SEG EchoByte, SOF EchoByte
+IF KERNEL_CALL
+    MOV S0BG,R11
+ELSE
+    MOV R2,ParamEntryReload
+    MOV S0BG,R2
+ENDIF
+    MOV R4,#ReadyMessage
+    MOV R5,#4
+ReadyLoop:
+    MOVB RL1,[R4+]
+    CALLR EchoByte
     CMP R2,#0
     JMPR cc_EQ,Restore
-    MOVB RL1,#'T'
-    CALLS SEG EchoByte, SOF EchoByte
-    CMP R2,#0
-    JMPR cc_EQ,Restore
-    MOVB RL1,#'R'
-    CALLS SEG EchoByte, SOF EchoByte
-    CMP R2,#0
-    JMPR cc_EQ,Restore
-    MOVB RL1,#'D'
-    CALLS SEG EchoByte, SOF EchoByte
-    CMP R2,#0
-    JMPR cc_EQ,Restore
+    SUB R5,#1
+    JMPR cc_NE,ReadyLoop
     BCLR S0BRS
-    MOV S0BG,#BAUD_RELOAD
-    MOV R4,#POF START
-    MOV R5,#LENGTH
-    MOV R6,#PAG START
+IF KERNEL_CALL
+    MOV S0BG,R11
+    MOV R4,R8
+    MOV R5,R10
+    MOV R6,R9
+ELSE
+    MOV R2,ParamBaudReload
+    MOV S0BG,R2
+    MOV R4,ParamStartOffset
+    MOV R5,ParamLength
+    MOV R6,ParamStartPage
+ENDIF
     MOV R7,#0FFFFH
 WaitHost:
     MOV R2,#128
@@ -63,7 +79,11 @@ HostByte:
     BCLR S0RIR
     CMPB RL1,#0A5H
     JMPR cc_NE,HostPoll
-    MOV R12,#BLOCK_SIZE
+IF KERNEL_CALL
+    MOV R12,R13
+ELSE
+    MOV R12,ParamBlockSize
+ENDIF
 Loop:
     SRVWDT
     EXTP R6,#1
@@ -99,12 +119,12 @@ Next:
     JMPA cc_UC,WaitHost
 SendCRC:
     MOV R1,R7
-    CALLS SEG TxByte,SOF TxByte
+    CALLR TxByte
     SHR R1,#8
-    CALLS SEG TxByte,SOF TxByte
+    CALLR TxByte
     ; Queue a dummy. Once its TX-buffer transfer completes, CRC high is sent.
     MOVB RL1,#0
-    CALLS SEG TxByte,SOF TxByte
+    CALLR TxByte
     ; Wait until that dummy is echoed, so changing baud cannot truncate CRC.
     MOVB RL1,S0RBUF
     BCLR S0RIR
@@ -133,17 +153,17 @@ Restore:
     POP R1
     RET
 Main ENDP
-TxByte PROC FAR
+TxByte PROC NEAR
     MOVB S0TBUF,RL1
 TxWait:
     JNB S0TIR,TxWait
     BCLR S0TIR
     RET
 TxByte ENDP
-EchoByte PROC FAR
+EchoByte PROC NEAR
     MOVB RL2,S0RBUF
     BCLR S0RIR
-    CALLS SEG TxByte,SOF TxByte
+    CALLR TxByte
     MOV R3,#0
 EchoWait:
     SRVWDT
@@ -158,5 +178,15 @@ GotEcho:
     MOV R2,#1
     RET
 EchoByte ENDP
+
+ReadyMessage DB 'MTRD'
+IF NOT KERNEL_CALL
+ParamStartOffset DW POF START
+ParamStartPage DW PAG START
+ParamLength DW LENGTH
+ParamEntryReload DW ENTRY_RELOAD
+ParamBaudReload DW BAUD_RELOAD
+ParamBlockSize DW BLOCK_SIZE
+ENDIF
 MTOS ENDS
 END

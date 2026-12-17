@@ -3,6 +3,7 @@
 ; Header: LAST:1, sequence:4, payload count:3. ACK: 00, sequence.
 $MOD167
 $INCLUDE (REG167.INC)
+$INCLUDE (can_protocol.inc)
 TX_COUNT EQU 0E7C0H
 TX_SEQ EQU 0E7C2H
 SYNC_TOKEN EQU 0E7CEH
@@ -34,7 +35,7 @@ CanTx:
     PUSH R4
     PUSH R5
     MOV R1,TX_COUNT
-    CMP R1,#7
+    CMP R1,#CAN_COUNT_MASK
     JMPA cc_NE,Append
     MOV R5,#0
     CALLA cc_UC,Flush
@@ -79,21 +80,21 @@ CanRx:
     JMPA cc_NE,Buffered
 RxWait:
     SRVWDT
-    MOV R1,0EE20H
-    AND R1,#0200H
+    MOV R1,CAN_RX_CONTROL
+    AND R1,#CAN_RX_PENDING
     JMPA cc_EQ,RxWait
-    MOVBZ R2,0EE27H
+    MOVBZ R2,CAN_RX_HEADER
     MOV R3,R2
-    AND R3,#7
+    AND R3,#CAN_COUNT_MASK
     JMPA cc_EQ,Control
     MOV R4,R2
-    SHR R4,#3
-    AND R4,#0FH
+    SHR R4,#CAN_SEQUENCE_SHIFT
+    AND R4,#CAN_SEQUENCE_MASK
     CMP R4,RX_SEQ
     JMPA cc_NE,Discard
     MOV R1,#0
 RxCopy:
-    MOVB RL5,[R1+#0EE28H]
+    MOVB RL5,[R1+#CAN_RX_PAYLOAD]
     MOVB [R1+#RX_BUFFER],RL5
     ADD R1,#1
     CMP R1,R3
@@ -101,22 +102,22 @@ RxCopy:
     MOV RX_COUNT,R3
     MOV R1,#RX_BUFFER
     MOV RX_POS,R1
-    MOV R1,#05595H
-    MOV 0EE20H,R1
+    MOV R1,#CAN_RX_RELEASE
+    MOV CAN_RX_CONTROL,R1
     ADD R4,#1
-    AND R4,#0FH
+    AND R4,#CAN_SEQUENCE_MASK
     MOV RX_SEQ,R4
-    AND R2,#080H
+    AND R2,#CAN_LAST
     JMPA cc_EQ,Buffered
-    MOV R1,#05A95H
-    MOV 0EE10H,R1
-    MOVB RL1,#0
-    MOVB 0EE17H,RL1
+    MOV R1,#CAN_TX_LOAD
+    MOV CAN_TX_CONTROL,R1
+    MOVB RL1,#CAN_ACK
+    MOVB CAN_TX_HEADER,RL1
     SUB R4,#1
-    AND R4,#0FH
-    MOVB 0EE18H,RL4
-    MOV R1,#06795H
-    MOV 0EE10H,R1
+    AND R4,#CAN_SEQUENCE_MASK
+    MOVB CAN_TX_PAYLOAD,RL4
+    MOV R1,#CAN_TX_SEND
+    MOV CAN_TX_CONTROL,R1
     CALLA cc_UC,WaitTx
 Buffered:
     MOV R1,RX_POS
@@ -132,12 +133,12 @@ Buffered:
     POP R1
     RET
 Control:
-    MOVBZ R1,0EE28H
-    CMP R1,#0FFH
+    MOVBZ R1,CAN_RX_PAYLOAD
+    CMP R1,#CAN_SYNC
     JMPA cc_NE,Discard
-    MOV R1,#05595H
-    MOV 0EE20H,R1
-    MOV R3,0EE2AH
+    MOV R1,#CAN_RX_RELEASE
+    MOV CAN_RX_CONTROL,R1
+    MOV R3,(CAN_RX_PAYLOAD+2)
     CMP R3,SYNC_TOKEN
     JMPA cc_EQ,SyncReply
     MOV SYNC_TOKEN,R3
@@ -145,7 +146,7 @@ Control:
     MOV TX_SEQ,R1
     MOV TX_BURST,R1
     MOV RX_SEQ,R1
-    MOVBZ R2,0EE29H
+    MOVBZ R2,(CAN_RX_PAYLOAD+1)
     CMP R2,#15
     JMPA cc_EQ,WindowReady
     CMP R2,#7
@@ -156,23 +157,23 @@ Control:
 WindowReady:
     MOV TX_WINDOW,R2
 SyncReply:
-    MOV R1,#05A95H
-    MOV 0EE10H,R1
-    MOVB RL1,#0
-    MOVB 0EE17H,RL1
-    MOVB RL1,#0FFH
-    MOVB 0EE18H,RL1
-    MOVB 0EE19H,RL3
-    MOVB 0EE1AH,RH3
-    MOV R1,#06795H
-    MOV 0EE10H,R1
+    MOV R1,#CAN_TX_LOAD
+    MOV CAN_TX_CONTROL,R1
+    MOVB RL1,#CAN_ACK
+    MOVB CAN_TX_HEADER,RL1
+    MOVB RL1,#CAN_SYNC
+    MOVB CAN_TX_PAYLOAD,RL1
+    MOVB (CAN_TX_PAYLOAD+1),RL3
+    MOVB (CAN_TX_PAYLOAD+2),RH3
+    MOV R1,#CAN_TX_SEND
+    MOV CAN_TX_CONTROL,R1
     CALLA cc_UC,WaitTx
     ; Control already released RX before replying. Do not clear a new command
     ; that the host may have sent immediately after receiving the sync reply.
     JMPA cc_UC,RxWait
 Discard:
-    MOV R1,#05595H
-    MOV 0EE20H,R1
+    MOV R1,#CAN_RX_RELEASE
+    MOV CAN_RX_CONTROL,R1
     JMPA cc_UC,RxWait
 ; R5=force LAST; flush a full packet or the end of the kernel's response.
 Flush:
@@ -180,7 +181,7 @@ Flush:
     CMP R1,#0
     JMPA cc_EQ,FlushExit
     MOV R2,TX_SEQ
-    SHL R2,#3
+    SHL R2,#CAN_SEQUENCE_SHIFT
     OR R2,R1
     MOV R3,TX_BURST
     CMP R3,TX_WINDOW
@@ -189,48 +190,48 @@ Flush:
 CheckLast:
     CMP R5,#0
     JMPA cc_EQ,Header
-    OR R2,#080H
+    OR R2,#CAN_LAST
 Header:
     CALLA cc_UC,WaitTx
-    MOV R4,#05A95H
-    MOV 0EE10H,R4
-    MOVB 0EE17H,RL2
+    MOV R4,#CAN_TX_LOAD
+    MOV CAN_TX_CONTROL,R4
+    MOVB CAN_TX_HEADER,RL2
     MOV R3,#0
 TxCopy:
     MOVB RL4,[R3+#TX_BUFFER]
-    MOVB [R3+#0EE18H],RL4
+    MOVB [R3+#CAN_TX_PAYLOAD],RL4
     ADD R3,#1
     CMP R3,R1
     JMPA cc_C,TxCopy
-    MOV R4,#06795H
-    MOV 0EE10H,R4
+    MOV R4,#CAN_TX_SEND
+    MOV CAN_TX_CONTROL,R4
     CMP R5,#0
     JMPA cc_EQ,NextPacket
 AckWait:
     SRVWDT
-    MOV R3,0EE20H
-    AND R3,#0200H
+    MOV R3,CAN_RX_CONTROL
+    AND R3,#CAN_RX_PENDING
     JMPA cc_EQ,AckWait
-    MOVBZ R3,0EE27H
+    MOVBZ R3,CAN_RX_HEADER
     CMP R3,#0
     JMPA cc_NE,AckDiscard
-    MOVBZ R3,0EE28H
+    MOVBZ R3,CAN_RX_PAYLOAD
     CMP R3,TX_SEQ
     JMPA cc_EQ,AckReceived
-    CMP R3,#0FFH
+    CMP R3,#CAN_SYNC
     JMPA cc_NE,AckDiscard
-    MOV R3,#05595H
-    MOV 0EE20H,R3
-    MOV R3,#06795H
-    MOV 0EE10H,R3
+    MOV R3,#CAN_RX_RELEASE
+    MOV CAN_RX_CONTROL,R3
+    MOV R3,#CAN_TX_SEND
+    MOV CAN_TX_CONTROL,R3
     JMPA cc_UC,AckWait
 AckDiscard:
-    MOV R3,#05595H
-    MOV 0EE20H,R3
+    MOV R3,#CAN_RX_RELEASE
+    MOV CAN_RX_CONTROL,R3
     JMPA cc_UC,AckWait
 AckReceived:
-    MOV R3,#05595H
-    MOV 0EE20H,R3
+    MOV R3,#CAN_RX_RELEASE
+    MOV CAN_RX_CONTROL,R3
     MOV R3,#0
     MOV TX_BURST,R3
     JMPA cc_UC,NextSeq
@@ -241,7 +242,7 @@ NextPacket:
 NextSeq:
     MOV R3,TX_SEQ
     ADD R3,#1
-    AND R3,#0FH
+    AND R3,#CAN_SEQUENCE_MASK
     MOV TX_SEQ,R3
     MOV R1,#0
     MOV TX_COUNT,R1
@@ -249,8 +250,8 @@ FlushExit:
     RET
 WaitTx:
     SRVWDT
-    MOV R4,0EE10H
-    AND R4,#01000H
+    MOV R4,CAN_TX_CONTROL
+    AND R4,#CAN_TX_COMPLETE
     JMPA cc_EQ,WaitTx
     RET
 CAN_IO ENDS

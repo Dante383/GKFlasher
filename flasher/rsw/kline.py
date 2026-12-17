@@ -10,7 +10,7 @@ import struct
 from gkbus.transport import TransportABC, PacketDirection
 
 from ..kernel import KernelError, load_asset
-from ..mtos.asm import _assemble, crc16_mtos
+from ..mtos.payloads import crc16_mtos
 
 RSW_BASE = 0xC400
 BRIDGE_ADDRESS = 0xE400
@@ -80,13 +80,12 @@ class CcpOverKLineTransport(TransportABC):
             raise KernelError('K-Line RSW requires enabled C167CS extended XRAM')
         kernel.log('[*] Loading native RSW into RAM')
         image = relocated_image()
-        result = _assemble('kline_rpc', source_directory='assets/rsw')
-        helper = result.image()
-        if helper.base != BRIDGE_ADDRESS or helper.base + len(helper.data) > 0xE800:
+        helper = load_asset('assets/rsw_kline_rpc.bin')
+        if not helper or BRIDGE_ADDRESS + len(helper) > 0xE800:
             raise KernelError('RSW serial bridge exceeds its RAM allocation')
-        for address, data in ((RSW_BASE, image), (BRIDGE_ADDRESS, helper.data)):
+        for address, data in ((RSW_BASE, image), (BRIDGE_ADDRESS, helper)):
             kernel.write_memory(address, data)
-        for address, data in ((RSW_BASE, image), (BRIDGE_ADDRESS, helper.data)):
+        for address, data in ((RSW_BASE, image), (BRIDGE_ADDRESS, helper)):
             if kernel.read_memory(address, len(data)) != data:
                 raise KernelError('RSW RAM readback failed; flash has not been erased')
         kernel.write_memory(0xC0FC, bytes(0x40))
@@ -202,11 +201,10 @@ def run(ecu, mode, regions, key=None, baudrate=None, progress_callback=None, log
     from gkbus.protocol import ccp
     from . import handler as rsw
     from ..mtos import handler as mtos
-    from ..ecu import configure_serial_kline
+    from ..ecu import configure_kline
     from ..kernel import Kernel, KernelLink, run_session
     from ..mtos.kernel import prepare
-    from ..mtos.asm import mtos_baudrate
-    from ..progress import Progress
+    from ..mtos.payloads import mtos_baudrate
 
     if key is None or not 0 <= key <= 0xFFFFFFFF:
         raise ValueError('K-Line RSW requires a four-byte Siemens key (--rsw-key)')
@@ -223,7 +221,7 @@ def run(ecu, mode, regions, key=None, baudrate=None, progress_callback=None, log
     ecu.bus._stop_keepalive()
     channel = ecu.bus.transport.channel
     channel.reset_timing()
-    configure_serial_kline(channel, p4_min=0 if channel.get_baudrate() == 10400 else 0.001)
+    configure_kline(channel, p4_min=0 if channel.get_baudrate() == 10400 else 0.001)
     mtos.siemens_unlock(ecu, key, log_callback)
     signature = mtos.read_signature(ecu)
     try:

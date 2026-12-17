@@ -1,11 +1,13 @@
 ; RAM-only UART qualification for the running OpenGK kernel.
-; Trial round-trips 256 bytes and always restores the original UART before
+; Trial round-trips a bounded byte pattern and always restores the original UART before
 ; accepting A5 at the original rate. Commit is allowed only after a passed trial.
 ; R8=reload, R10=0 trial / 1 commit, R11=entry reload.
-; A trial announces readiness with 55H after changing UART speed.
+; Acknowledge the complete call with 5AH at entry speed, then announce each
+; trial with 55H at the new speed. The host can finish TX before reconfiguring.
 ; Returns R8=0 success / 1 timeout.
 $MOD167
 $INCLUDE (REG167.INC)
+; R9 supplies the pattern size to Main, or the sample count to MeasureClock.
 ; Reuse the flash-driver RAM only before a job, or after it has completed.
 ; This also works in cold BSL before extended XRAM has been enabled.
 HELP SECTION CODE AT 0F600H
@@ -26,6 +28,8 @@ Main PROC FAR
     BCLR IEN
     MOV DPP3,#3
     MOV R7,R10
+    MOVB RL5,#05AH
+    CALLA cc_UC,SendByte
     MOV R4,#8
     CALLA cc_UC,Delay
     BCLR S0R
@@ -42,8 +46,24 @@ Main PROC FAR
     CALLA cc_UC,SendByte
     CMP R2,#0
     JMPA cc_EQ,Restore
+    ; A short parameter block followed by one status exposes turnaround loss
+    ; that a buffered loopback misses. Repeat before accepting the bulk test.
+    MOV R6,#4
+Turnaround:
+    MOV R1,#5
+TurnaroundRx:
+    CALLA cc_UC,WaitRx
+    CMP R2,#0
+    JMPA cc_EQ,Restore
+    BCLR S0RIR
+    SUB R1,#1
+    JMPR cc_NE,TurnaroundRx
+    MOVB RL5,#0EAH
+    CALLA cc_UC,SendByte
+    SUB R6,#1
+    JMPR cc_NE,Turnaround
     MOV R1,#0F800H
-    MOV R6,#256
+    MOV R6,R9
 Receive:
     CALLA cc_UC,WaitRx
     CMP R2,#0
@@ -55,7 +75,7 @@ Receive:
     SUB R6,#1
     JMPR cc_NE,Receive
     MOV R1,#0F800H
-    MOV R6,#256
+    MOV R6,R9
 Transmit:
     MOVB RL5,[R1+]
     CALLA cc_UC,SendByte
@@ -63,6 +83,12 @@ Transmit:
     JMPA cc_EQ,Restore
     SUB R6,#1
     JMPR cc_NE,Transmit
+    ; Include the trailing status used by real READ_BLOCK replies. Some bridges
+    ; return the payload intact but lose this final byte at their fastest rate.
+    MOVB RL5,#0EAH
+    CALLA cc_UC,SendByte
+    CMP R2,#0
+    JMPA cc_EQ,Restore
     MOV R8,#0
 Restore:
     BCLR S0R
@@ -128,7 +154,7 @@ SendDone:
     RET
 SendByte ENDP
 
-; Measure eight 00H characters using RXD0 (P3.11). Each low pulse spans
+; Measure R9 00H characters using RXD0 (P3.11). Each low pulse spans
 ; nine bit periods; GPT1 T3 runs at fCPU/16. Measuring the pulses themselves
 ; excludes USB scheduling and adapter-inserted gaps between characters.
 ; Returns R8=timer ticks, R15=0 success / 1 invalid or missing data.
@@ -152,7 +178,7 @@ MeasureClock PROC FAR
     CALLA cc_UC,SendByte
     CMP R2,#0
     JMPR cc_EQ,ClockRestore
-    MOV R6,#8
+    MOV R6,R9
     MOV R8,#0
 ClockReceive:
     MOV R2,#32

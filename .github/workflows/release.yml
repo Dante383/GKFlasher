@@ -47,7 +47,7 @@ jobs:
 
       - name: Install GKFlasher Requirements
         run: |
-          pip install -r requirements.txt
+          python -m pip install -r requirements.txt openc166==0.7.95
 
       - name: Assemble loader assets
         run: python tools/build.py

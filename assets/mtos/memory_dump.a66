@@ -1,7 +1,7 @@
 ; MTOS payload: sends LENGTH bytes of memory, starting at START, over the
 ; K-line, then returns. The bytes must lie inside one 16 KB page.
-; payload_memory_dump() in flasher/mtos_asm.py, run by --mtos-mode dump,
-; sets START and LENGTH. See docs/mtos.md.
+; payload_memory_dump() in flasher/mtos/payloads.py sets START and LENGTH.
+; This is a developer sample. The dump mode uses memory_stream.a66.
 
 $MOD167
 $INCLUDE (REG167.INC)
@@ -11,11 +11,13 @@ LENGTH  EQU     40H
 
 MTOS    SECTION CODE AT 0C014H
 Main    PROC    FAR
+        PUSH    R6
+        MOV     R6, ParamStartPage
         BCLR    S0TIE           ; no transmit interrupt: we poll the UART
-        MOV     R4, #POF START  ; R4 = offset inside START's 16 KB page
-        MOV     R5, #LENGTH     ; R5 = bytes left
+        MOV     R4, ParamStartOffset  ; R4 = offset inside START's 16 KB page
+        MOV     R5, ParamLength     ; R5 = bytes left
 Loop:   SRVWDT                  ; keep the watchdog from resetting the ECU
-        EXTP    #PAG START, #1  ; the next memory access uses START's page
+        EXTP    R6, #1  ; the next memory access uses START's page
         MOVB    RL0, [R4]
         MOVB    S0TBUF, RL0     ; send it...
 Tx1:    JNB     S0TIR, Tx1      ; ...wait until the UART has taken it
@@ -27,7 +29,12 @@ Tx1:    JNB     S0TIR, Tx1      ; ...wait until the UART has taken it
 Tx2:    JNB     S0TIR, Tx2      ; once the UART takes it
         BCLR    S0TIR
         BSET    S0TIE
+        POP     R6
         RET
 Main    ENDP
+
+ParamStartOffset DW POF START
+ParamStartPage DW PAG START
+ParamLength DW LENGTH
 MTOS    ENDS
         END

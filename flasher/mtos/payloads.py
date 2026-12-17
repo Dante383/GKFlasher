@@ -1,5 +1,5 @@
 """
-MTOS payload tooling for Siemens SIMK43 (Infineon C167) ECUs.
+Load built MTOS payloads and set data parameters for Siemens SIMK43 ECUs.
 
 MTOS ("MT" OS) is a stock Siemens diagnostic feature that lets a tester upload a
 short routine into RAM at 0xC000 and execute it via KWP2000
@@ -8,8 +8,8 @@ StartRoutineByLocalIdentifier(0xFA). This module provides:
   * crc16_mtos()  - the exact checksum the firmware validates the blob with
   * build_blob()  - wrap a body of machine code in the MTOS header the
                     firmware expects (signature, 'MT' magic, CRC, CRC range)
-  * ready-made payload/loader generators, assembled with openc166 from the
-    Keil A166 sources in assets/mtos
+  * ready-made payload/loader generators that load built assets and set data
+    parameters. tools/build.py assembles the Keil A166 sources in assets/mtos
 
 MTOS execution contract (reverse engineered from ca663056, validator @0x003460):
 
@@ -39,10 +39,11 @@ MTOS execution contract (reverse engineered from ca663056, validator @0x003460):
   live from the ECU (ReadMemoryByAddress 0x3FE8, 6 bytes) rather than hardcoding.
 """
 
-import re
+import json
+import hashlib
 import struct
 
-from ..kernel import DRIVER_ADDRESS, DRIVER_ENTRY, resource_path
+from ..kernel import load_asset
 
 MTOS_BASE = 0xC000  # where the blob is uploaded
 MTOS_ENTRY = 0xC014  # firmware entry point (calls 0xC014)
@@ -57,7 +58,7 @@ MTOS_TRANSFER_SIZE = 240  # room for ACK echo and final CRC in a 256-byte receiv
 MTOS_CODE_LIMIT = 0xC166
 
 # A convenient, known-executable scratch area for a second stage (XRAM 0xE000-0xE7FF).
-# bsl_shim.a66 and stage2_hello.a66 are assembled for it
+# kernel_handoff.a66 and stage2_hello.a66 are assembled for it
 STAGE2_ADDRESS = 0xE000
 
 
@@ -108,53 +109,41 @@ def build_blob(body: bytes, signature: bytes,
 
 # ---------------------------------------------------------------------------
 # Ready-made payloads, written as Keil A166 source in assets/mtos and assembled
-# with openc166. Each MTOS payload returns the body (code from 0xC014); wrap
+# by tools/build.py. Each MTOS payload returns the body (code from 0xC014); wrap
 # it with build_blob(body, signature).
 # ---------------------------------------------------------------------------
-
-MTOS_SOURCES = 'assets/mtos'
 
 #: what kline_hello.a66 sends
 KLINE_HELLO = b'MTOS'
 
-# the stock I4 flash driver's erase poll, which driver_patch.a66 moves into its helper
-_DRIVER_POLL = bytes.fromhex('dc02a851')   # exts r2,#1 ; mov r5,[r1]
-
-
-def _assemble(name: str, source_directory: str = MTOS_SOURCES, **values: int):
-	'''Assemble <source_directory>/<name>.a66 and return its openc166.Result.
-
-	Keil A166 can't set a symbol from outside, so each of `values` goes into the
-	source instead, in place of the value on that symbol's EQU line: START=0x86000
-	turns `START EQU 8100H` into `START EQU 086000H`. Raises
-	openc166.AssemblyError if the source has errors'''
-	# Assemble RAM helpers lazily; ordinary diagnostics do not need the assembler.
-	import openc166
-
-	path = resource_path('{}/{}.a66'.format(source_directory, name))
-	with open(path, 'rb') as file:
-		source = file.read().decode('ascii')
-	for symbol, value in values.items():
-		if value < 0:
-			raise ValueError('{} must not be negative'.format(symbol))
-		source, count = re.subn(r'(?im)^({}\s+EQU\s+)\S+'.format(re.escape(symbol)),
-			lambda match: '{}0{:X}H'.format(match.group(1), value), source)
-		if count != 1:
-			raise ValueError('{} has no {} EQU line'.format(path, symbol))
-	result = openc166.assemble(source, file_name=path)
-	if not result.ok:
-		raise openc166.AssemblyError(result)
-	return result
-
-
 def _code(name: str, address: int, **values: int) -> bytes:
-	'''The machine code of assets/mtos/<name>.a66, which has to start at `address`'''
-	image = _assemble(name, **values).image()
-	if image.base != address:
-		raise ValueError('{}.a66 starts at 0x{:X}, not 0x{:X}'.format(name, image.base, address))
-	if address == MTOS_ENTRY and address + len(image.data) > MTOS_CODE_LIMIT:
+	'''Load a built payload and fill its declared 16-bit data parameters.'''
+	if values.pop('FAST', 0):
+		name += '_fast'
+	if values.pop('CODE_ADDRESS', address) != address:
+		raise ValueError('Payload code address does not match its entry point')
+	if name == 'memory_stream' and address == 0xF800:
+		name += '_f800'
+	manifest = json.loads(load_asset('assets/mtos_payloads.json'))
+	if name not in manifest or manifest[name]['address'] != address:
+		raise ValueError('No built {} payload at 0x{:X}'.format(name, address))
+	spec = manifest[name]
+	data = bytearray(load_asset('assets/mtos_{}.bin'.format(name)))
+	if hashlib.sha256(data).hexdigest() != spec['sha256']:
+		raise ValueError('MTOS asset and parameter table differ; rebuild or reinstall GKFlasher')
+	if 'START' in values:
+		start = values.pop('START')
+		values.update(START_OFFSET=start & 0x3FFF, START_PAGE=start >> 14)
+	for key, value in values.items():
+		if key not in spec['parameters'] or not 0 <= value <= 0xFFFF:
+			raise ValueError('Invalid {} payload parameter {}'.format(name, key))
+		offset = spec['parameters'][key]
+		if not 0 <= offset <= len(data) - 2:
+			raise ValueError('Invalid {} parameter table; rebuild or reinstall GKFlasher'.format(name))
+		struct.pack_into('<H', data, offset, value)
+	if not data or (address == MTOS_ENTRY and address + len(data) > MTOS_CODE_LIMIT):
 		raise ValueError('MTOS payload overlaps firmware diagnostic RAM')
-	return image.data
+	return bytes(data)
 
 
 def payload_marker(marker: int = 0xBEEF, address: int = 0xC002) -> bytes:
@@ -191,12 +180,16 @@ def payload_memory_dump(address: int, length: int) -> bytes:
 	return _code('memory_dump', MTOS_ENTRY, START=address, LENGTH=length)
 
 
-def payload_calibration_read(address: int, length: int, entry_baudrate: int = 10400, baudrate: int = MTOS_BAUDRATE) -> bytes:
+def payload_calibration_read(address: int, length: int, entry_baudrate: int = 10400,
+                             baudrate: int = MTOS_BAUDRATE, *, code_address: int = MTOS_ENTRY,
+                             block_size: int = MTOS_TRANSFER_SIZE) -> bytes:
 	'''CRC-protected, flow-controlled memory stream on the 24 MHz C167 platform.'''
 	if not 1 <= length <= 0x10000 or not 0 <= address <= 0xFFFFFF - length + 1:
 		raise ValueError('Calibration stream requires 1..65536 bytes within 24-bit memory')
-	return _code('calibration_read', MTOS_ENTRY, START=address, LENGTH=length & 0xFFFF,
-		BAUD_RELOAD=round(750000 / mtos_baudrate(baudrate)) - 1, BLOCK_SIZE=MTOS_TRANSFER_SIZE,
+	if not 1 <= block_size <= 0xFFFF:
+		raise ValueError('Memory stream block size must fit a 16-bit counter')
+	return _code('memory_stream', code_address, CODE_ADDRESS=code_address, START=address, LENGTH=length & 0xFFFF,
+		BAUD_RELOAD=round(750000 / mtos_baudrate(baudrate)) - 1, BLOCK_SIZE=block_size,
 		ENTRY_RELOAD=round(750000 / entry_baudrate) - 1)
 
 
@@ -237,7 +230,7 @@ def payload_loader(stage2_address: int = STAGE2_ADDRESS, fast: bool = False, ent
 
 def payload_bsl_kernel_shim(kernel: bytes) -> bytes:
 	"""Second stage for the loader that turns the halted firmware into a BSL
-	session: a short prologue (bsl_shim.a66) followed by the OpenGK SIMK4x BSL
+	session: a short prologue (kernel_handoff.a66) followed by the OpenGK SIMK4x BSL
 	kernel (assets/simk4x_kernel.bin), which then talks the usual BSL protocol
 	over the K-line at the current ASC0 baudrate.
 
@@ -262,42 +255,10 @@ def payload_bsl_kernel_shim(kernel: bytes) -> bytes:
 	if not kernel or len(kernel) % 2:
 		raise ValueError('kernel must be a non-empty, even number of bytes')
 
-	stage2 = _code('bsl_shim', STAGE2_ADDRESS) + bytes(kernel)
+	stage2 = _code('kernel_handoff', STAGE2_ADDRESS) + bytes(kernel)
 	if STAGE2_ADDRESS + len(stage2) > 0xE800:
 		raise ValueError('second stage does not fit the XRAM scratch area')
 	return stage2
-
-
-def patch_driver_watchdog(driver: bytes) -> bytes:
-	"""Make the OpenGK I4 flash driver service the watchdog while erasing.
-
-	In the BSL the watchdog is never started, so the driver's erase completion
-	poll (up to several seconds) never services it. Once the firmware has
-	started it there is no way to stop it, so driver_patch.a66 turns the poll's
-	flash read at 0xF706 into a call to a helper placed in the unused padding
-	at 0xF630:
-
-	    0xF630  srvwdt
-	            exts r2,#1
-	            mov r5,[r1]      ; the two instructions moved here
-	            ret
-	    0xF706  callr 0xF630
-	            nop
-
-	Programming polls a word at a time and needs no help. Refuses anything
-	that isn't the expected driver."""
-	patch = _assemble('driver_patch')
-	pad = patch.sections['PAD'].address - DRIVER_ADDRESS
-	poll = patch.sections['ERASE'].address - DRIVER_ADDRESS
-	data = bytearray(driver)
-	if (data[poll:poll + len(_DRIVER_POLL)] != _DRIVER_POLL
-			or set(data[pad:DRIVER_ENTRY - DRIVER_ADDRESS]) != {0xFF}):
-		raise ValueError('unexpected flash driver, refusing to patch it')
-
-	for chunk in patch.chunks:
-		offset = chunk.address - DRIVER_ADDRESS
-		data[offset:offset + len(chunk.data)] = chunk.data
-	return bytes(data)
 
 
 def payload_stage2_hello() -> bytes:
@@ -311,66 +272,43 @@ def payload_stage2_hello() -> bytes:
 
 
 if __name__ == '__main__':
-	# Offline self-tests (no hardware): python -m flasher.mtos.asm
-	assert payload_marker() == bytes.fromhex('e6f4efbe' 'f6f402c0' 'db00'), \
-		payload_marker().hex()
-	# CRC sanity: seed with 'MT', empty-ish vectors
+	# Offline format checks. CPU and UART behavior is checked in the simulator.
+	manifest = json.loads(load_asset('assets/mtos_payloads.json'))
+	for name, spec in manifest.items():
+		data = load_asset('assets/mtos_{}.bin'.format(name))
+		assert hashlib.sha256(data).hexdigest() == spec['sha256']
+		assert all(0 <= offset <= len(data) - 2 for offset in spec['parameters'].values())
+		if spec['address'] == MTOS_ENTRY:
+			assert MTOS_ENTRY + len(data) <= MTOS_CODE_LIMIT
 	assert crc16_mtos(b'') == CRC_SEED
-	known = crc16_mtos(b'\x01\x02\x03\x04')
-	assert 0 <= known <= 0xFFFF
-	sig = b'111663'
-	blob = build_blob(payload_marker(), sig)
-	assert blob[0x12] == 0x4D and blob[0x13] == 0x54
-	assert blob[0x0C:0x12] == sig
-	# stored CRC must equal CRC over the body
-	body = payload_marker()
-	assert struct.unpack_from('<H', blob, 0)[0] == crc16_mtos(body)
-	# CRC range start/end
-	assert struct.unpack_from('<I', blob, 4)[0] == MTOS_ENTRY
-	assert struct.unpack_from('<I', blob, 8)[0] == MTOS_ENTRY + len(body) - 1
-	print('marker   :', payload_marker().hex())
-	print('hello    :', payload_kline_hello().hex())
-	print('dump 0x40:', payload_memory_dump(0x000000, 0x40).hex())
-	print('loader   :', payload_loader().hex())
-	print('blob     :', blob.hex())
-
-	# the bytes of the bench-tested payloads, from before openc166 assembled them
-	assert payload_marker(0x1234, 0xC004) == bytes.fromhex('e6f43412' 'f6f404c0' 'db00')
-	assert payload_kline_hello() == bytes.fromhex(
-		'6eb6' 'e7584d00' '9ab6fe70' '7eb6' 'e7585400' '9ab6fe70' '7eb6' 'e7584f00' '9ab6fe70' '7eb6'
-		'e7585300' '9ab6fe70' '7eb6' 'e7580000' '9ab6fe70' '7eb6' '6fb6' 'db00')
-	dump = '6eb6{}{}a758a7a7d740{}a904f7f0b0fe9ab6fe707eb6084128513df3e75800009ab6fe707eb66fb6db00'
-	assert payload_memory_dump(0x86000, 0x200) == bytes.fromhex(dump.format('e6f40020', 'e6f50002', '2100'))
-	# like Keil A166, MOV takes the short #data4 form when the value fits: mov r4,#0
-	assert payload_memory_dump(0xFFC000, 0x4000) == bytes.fromhex(dump.format('e004', 'e6f50040', 'ff03'))
-	loader = ('6eb76eb6f3f0b2fe7eb7a758a7a79ab7fc70f3f0b2fe7eb7c006a758a7a79ab7fc70f3f0b2fe7eb7c007'
-		'5c870067e6f400{0}a758a7a79ab7fc70f3f0b2fe7eb7b904084128613df5da0000{0}6fb76fb6db00')
-	assert payload_loader() == bytes.fromhex(loader.format('e0'))
-	assert payload_loader(0xC800) == bytes.fromhex(loader.format('c8'))
-	assert payload_stage2_hello() == bytes.fromhex(
-		'e758aa00' '9ab6fe70' '7eb6' 'e7585500' '9ab6fe70' '7eb6' 'e758c200' '9ab6fe70' '7eb6'
-		'e7584f00' '9ab6fe70' '7eb6' 'e7584b00' '9ab6fe70' '7eb6' 'db00')
-	shim = payload_bsl_kernel_shim(b'\xcc\x00')
-	assert shim == bytes.fromhex('be88cc00' 'e6d70100' 'a758a7a7' 'e60a00f2' 'e60bfefd' 'e60900f6' 'cc00'
-		'e60a00f3' 'e60b00f6' 'e60800f2' 'cc00' 'cc00'), shim.hex()
-	print('shim     :', shim[:-2].hex())
-	try:
-		_assemble('kline_hello', START=0)
-		raise AssertionError('replaced a symbol the source does not have')
-	except ValueError:
-		pass
-
-	import os
-	driver_path = resource_path('assets/simk4x_driver_i4_a29fx00bx.bin')
-	if os.path.exists(driver_path):
-		driver = open(driver_path, 'rb').read()
-		patched = patch_driver_watchdog(driver)
-		assert patched[0x106:0x10A] == bytes.fromhex('bb94cc00')
-		assert patched[0x30:0x40] == bytes.fromhex('a758a7a7dc02a851cb00') + b'\xff' * 6
-		assert sum(a != b for a, b in zip(driver, patched)) <= 14 and len(patched) == len(driver)
+	signature = b'111663'
+	for body in (payload_marker(), payload_kline_hello(), payload_memory_dump(0x86000, 0x200),
+			payload_loader(), payload_loader(0xC800, fast=True, baudrate=750000),
+			payload_calibration_read(0x90000, 0x10000, baudrate=750000)):
+		blob = build_blob(body, signature)
+		assert blob[12:18] == signature and blob[18:20] == b'MT'
+		assert struct.unpack_from('<H', blob)[0] == crc16_mtos(body)
+		assert struct.unpack_from('<I', blob, 4)[0] == MTOS_ENTRY
+		assert struct.unpack_from('<I', blob, 8)[0] == MTOS_ENTRY + len(body) - 1
+	marker = payload_marker(0x1234, 0xC004)
+	parameters = manifest['marker']['parameters']
+	assert struct.unpack_from('<H', marker, parameters['MARKER'])[0] == 0x1234
+	assert struct.unpack_from('<H', marker, parameters['TARGET'])[0] == 0xC004
+	first = payload_calibration_read(0x90000, 65536)
+	second = payload_calibration_read(0x83FF0, 520, baudrate=750000, block_size=220)
+	writable = {offset + byte for offset in manifest['memory_stream']['parameters'].values()
+		for byte in (0, 1)}
+	assert len(first) == len(second)
+	assert all(a == b or index in writable for index, (a, b) in enumerate(zip(first, second)))
+	for invalid in (lambda: payload_memory_dump(0x83FF0, 32), lambda: payload_loader(0xBFFF),
+			lambda: payload_calibration_read(0xFFFFFF, 2), lambda: payload_marker(0x10000),
+			lambda: _code('marker', MTOS_ENTRY, UNKNOWN=0)):
 		try:
-			patch_driver_watchdog(patched)
-			raise AssertionError('patched twice')
+			invalid()
+			raise AssertionError('Invalid payload parameters were accepted')
 		except ValueError:
 			pass
-	print('all self-tests passed')
+	driver = load_asset('assets/simk4x_driver_i4_a29fx00bx.bin')
+	assert driver[0x106:0x10A] == bytes.fromhex('bb94cc00')
+	assert len(payload_stage2_hello()) and len(payload_bsl_kernel_shim(b'\xCC\x00'))
+	print('All payload format checks passed')

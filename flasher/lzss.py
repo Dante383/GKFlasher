@@ -4,8 +4,8 @@ import struct
 import time
 from dataclasses import dataclass
 
-from .kernel import DRIVER_ENTRY, FLASH_READ_BASE, DATA_BUFFER, Flash, KernelError, Progress
-from .mtos.asm import _assemble, crc16_mtos
+from .kernel import DRIVER_ENTRY, FLASH_READ_BASE, DATA_BUFFER, Flash, KernelError, Progress, load_asset
+from .mtos.payloads import crc16_mtos
 
 OUTPUT_ADDRESS = 0xC400  # C167CS 6 KiB XRAM; the application is stopped.
 INPUT_ADDRESS = 0xCC00
@@ -115,26 +115,42 @@ class RamCodec:
 			return
 		if layout.extended_xram and not kernel.read_word(0xF024) & 2:
 			return
-		result = _assemble('lzss_codec', source_directory='assets', CODE_ADDRESS=layout.code,
-			WITH_ENCODER=int(layout.encoder), WITH_PROGRAM=1, DRIVER=DRIVER_ENTRY)
-		code = result.image()
-		if code.base != layout.code or code.base + len(code.data) > layout.code_limit:
-			raise KernelError('The LZSS helper exceeds its RAM allocation')
+		if layout not in (BSL_LAYOUT, MTOS_LAYOUT):
+			raise KernelError('No built LZSS helper for this RAM layout')
+		asset = load_asset('assets/{}_lzss.bin'.format('bsl' if layout == BSL_LAYOUT else 'mtos'))
+		if len(asset) <= 8:
+			raise KernelError('Invalid LZSS helper asset; rebuild or reinstall GKFlasher')
+		base, encode, decode, program = struct.unpack_from('<4H', asset)
+		code = asset[8:]
+		entries = dict(Encode=encode, Decode=decode, Program=program)
+		if (base != layout.code or base + len(code) > layout.code_limit
+				or any(not base <= entry < base + len(code)
+					for name, entry in entries.items() if name != 'Encode' or layout.encoder)):
+			raise KernelError('Invalid LZSS helper asset; rebuild or reinstall GKFlasher')
 		buffers = ((layout.output, layout.block_size), (layout.input, layout.input_capacity))
 		probes = [(address, (bytes(range(256)) * ((size + 255) // 256))[:size])
 			for address, size in buffers]
 		probes[1] = (probes[1][0], bytes(value ^ 255 for value in probes[1][1]))
-		for address, data in (*probes, (layout.code, code.data)):
+		for address, data in (*probes, (layout.code, code)):
 			kernel.write_memory(address, data)
-		for address, data in (*probes, (layout.code, code.data)):
+		for address, data in (*probes, (layout.code, code)):
 			if kernel.read_memory(address, len(data)) != data:
 				raise KernelError('{} LZSS RAM verification failed; flash has not been erased'.format(layout.label))
-		self.entries = {name: symbol.value for name, symbol in result.symbols.items()
-			if name in ('Encode', 'Decode', 'Program')}
+		self.entries = {name: entry for name, entry in entries.items() if entry}
+
+	def _read_raw(self, address, size, progress=None):
+		# Command-based adapters benefit from one ACK per block instead of a
+		# READ_BLOCK command, parameters and checksum exchange for every block.
+		# Slow boot-ROM links retain their original UART/BRS configuration.
+		if size >= 1024 and self.kernel.baudrate > 57600 and getattr(
+			self.kernel.link.channel, 'prefer_streaming_reads', False):
+			from .mtos.stream import read_memory
+			return read_memory(self.kernel, address, size, progress)
+		return self.kernel.read_memory(address, size, progress)
 
 	def read_memory(self, address, size, progress=None):
 		if 'Encode' not in self.entries:
-			return self.kernel.read_memory(address, size, progress)
+			return self._read_raw(address, size, progress)
 		out = bytearray()
 		raw_until = 0
 		sample_at = 0
@@ -144,9 +160,9 @@ class RamCodec:
 			count = min(BLOCK_SIZE, size - len(out), 0x10000 - (source & 0xFFFF))
 			if len(out) < raw_until:
 				count = min(raw_until - len(out), size - len(out))
-				out.extend(self.kernel.read_memory(source, count))
-				if progress:
-					progress(len(out))
+				offset = len(out)
+				advance = (lambda value: progress(offset + value)) if progress else None
+				out.extend(self._read_raw(source, count, advance))
 				continue
 			if len(out) >= sample_at:
 				# A small raw sample avoids running the CPU encoder on dense code.
@@ -171,7 +187,7 @@ class RamCodec:
 			if encoding_time >= wire_saving:
 				raw_until = min(size, len(out) + 0x4000)
 			if packed_size >= consumed:
-				data = self.kernel.read_memory(source, count)
+				data = self._read_raw(source, count)
 			else:
 				packed = self.kernel.read_memory(self.layout.output, packed_size)
 				data = decode(packed, consumed)
